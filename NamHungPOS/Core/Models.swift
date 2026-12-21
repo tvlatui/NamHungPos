@@ -503,6 +503,31 @@ struct AIParsedMatchCandidate: Codable, Identifiable, Hashable {
     let stock_qty: Double?
 }
 
+struct AIExtraUnitItem: Codable, Hashable {
+    let id: Int?
+    let code: String?
+    let name: String?
+    let unit_name: String?
+    let mode: String?
+    let factor: Double?
+    let conversion_value: Double?
+    let old_cost_price: Double?
+    let old_sale_price: Double?
+    let sale_price: Double?
+    let from_db: Bool?
+}
+
+struct AIExtraUnitPayload: Encodable {
+    let id: Int?
+    let code: String
+    let name: String
+    let unit_name: String
+    let mode: String
+    let factor: Double
+    let conversion_value: Double
+    let sale_price: Double
+}
+
 struct AIParsedItem: Codable, Hashable {
     let raw_name: String?
     let raw_code: String?
@@ -519,9 +544,20 @@ struct AIParsedItem: Codable, Hashable {
     let matched_db_name: String?
     let old_cost_price: Double?
     let old_sale_price: Double?
+    let confidence: Double?
+    let memory_matched: Bool?
     let create_new: Bool?
+    let create_same_attr: Bool?
+    let attr_name: String?
+    let attr_value: String?
+    let new_attr_name: String?
+    let new_attr_value: String?
+    let ref_product_id: Int?
+    let ref_base_name: String?
+    let keep_product_name: Bool?
     let verified: Bool?
     let note: String?
+    let extra_units: [AIExtraUnitItem]?
     let top_matches: [AIParsedMatchCandidate]?
 }
 
@@ -570,6 +606,7 @@ struct AIConfirmItemPayload: Encodable {
     let sale_price: Double
     let keep_product_name: Bool
     let note: String
+    let extra_units: [AIExtraUnitPayload]?
 }
 
 struct AIConfirmImportPayload: Encodable {

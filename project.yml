@@ -47,6 +47,8 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSCameraUsageDescription: "Quét mã vạch sản phẩm và chụp ảnh hàng hóa / toa nhập hàng."
         NSPhotoLibraryUsageDescription: "Chọn ảnh sản phẩm và ảnh toa hàng để nhập AI."
+        NSMicrophoneUsageDescription: "Thu âm giọng nói để lên đơn bán hàng nhanh."
+        NSSpeechRecognitionUsageDescription: "Chuyển giọng nói tiếng Việt thành danh sách hàng hóa bán hàng."
         NSLocalNetworkUsageDescription: "Kết nối máy chủ Nam Hùng POS và máy in tem trong mạng LAN nội bộ."
         NSBonjourServices:
           - _http._tcp

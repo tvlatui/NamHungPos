@@ -5,13 +5,42 @@ import UIKit
 
 // MARK: - Editable Draft Row for AI Purchase Import Review
 
+private struct AIImportExtraUnitDraft: Identifiable {
+    let id = UUID()
+    var dbId: Int? = nil
+    var code: String = ""
+    var name: String = ""
+    var unitName: String = "Cái"
+    var mode: String = "split" // "split" | "merge"
+    var factorText: String = "10"
+    var oldCostPrice: Double = 0
+    var oldSalePrice: Double = 0
+    var salePriceText: String = "0"
+    var fromDb: Bool = false
+    var codeAuto: Bool = true
+    var nameAuto: Bool = true
+
+    var factorNum: Double {
+        let f = Double(factorText.replacingOccurrences(of: ",", with: ".")) ?? 0
+        return f > 0 ? f : 1
+    }
+    var conversionValue: Double {
+        mode == "split" ? (1.0 / factorNum) : factorNum
+    }
+    var salePriceNum: Double {
+        Double(salePriceText.replacingOccurrences(of: ",", with: "")) ?? 0
+    }
+}
+
 private struct AIImportLineDraft: Identifiable {
     let id = UUID()
     var matchedProductId: Int?
     var matchedProductName: String
     var createNew: Bool
     var createSameAttr: Bool = false
-    var attrName: String = ""
+    var showAttrEditor: Bool = false
+    var keepProductName: Bool = true
+    var attrName: String = "LOẠI"
     var attrValue: String = ""
     var refProductId: Int? = nil
     var refProductName: String = ""
@@ -23,9 +52,13 @@ private struct AIImportLineDraft: Identifiable {
     var convText: String = ""
     var importPriceText: String
     var salePriceText: String
+    var oldCostPrice: Double = 0
     var oldSalePrice: Double = 0
+    var confidence: Double = 0
+    var memoryMatched: Bool = false
     var verified: Bool = false
     var note: String
+    var extraUnits: [AIImportExtraUnitDraft] = []
 
     var qtyNum: Double {
         Double(qtyText.replacingOccurrences(of: ",", with: ".")) ?? 0
@@ -38,6 +71,133 @@ private struct AIImportLineDraft: Identifiable {
     }
     var lineTotal: Double {
         (qtyNum * importPriceNum).rounded()
+    }
+}
+
+// MARK: - Auto-parse unit conversion from "(Hộp (20))", "(Chai (12c))", "(Cuộn (22met))"
+
+private enum AIUnitSpecParser {
+    private static let abbrMap: [String: String] = [
+        "c": "Cái", "cai": "Cái", "chiec": "Chiếc", "pcs": "Cái", "sp": "Cái",
+        "h": "Hộp", "hop": "Hộp", "v": "Viên", "vien": "Viên", "g": "Gói", "goi": "Gói",
+        "m": "Mét", "met": "Mét", "b": "Bịch", "bich": "Bịch", "cuon": "Cuộn", "chai": "Chai",
+        "lon": "Lon", "lo": "Lọ", "cay": "Cây", "bo": "Bộ", "doi": "Đôi", "cap": "Cặp",
+        "tam": "Tấm", "to": "Tờ", "thung": "Thùng", "loc": "Lốc", "vi": "Vỉ", "tui": "Túi",
+        "ong": "Ống", "cuc": "Cục", "thanh": "Thanh"
+    ]
+    private static let measureSuffixes: Set<String> = [
+        "g", "gr", "gam", "kg", "mg", "ml", "l", "lit", "mm", "cm", "w", "kw", "a", "mah", "in", "inch"
+    ]
+
+    static func stripVn(_ s: String) -> String {
+        let folded = s.folding(options: .diacriticInsensitive, locale: Locale(identifier: "vi"))
+        return folded.replacingOccurrences(of: "đ", with: "d").replacingOccurrences(of: "Đ", with: "D")
+    }
+
+    static func titleCase(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(with: Locale(identifier: "vi"))
+            .capitalized(with: Locale(identifier: "vi"))
+    }
+
+    struct ParsedSpec {
+        let raw: String
+        let outer: String
+        let factor: Double
+        let innerUnit: String
+    }
+
+    static func parseSpec(from text: String, isUnitField: Bool = false) -> ParsedSpec? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let pattern = isUnitField
+            ? #"^\s*([A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ ]{0,15}?)\s*\(\s*(\d+(?:[.,]\d+)?)\s*([A-Za-zÀ-ỹĐđ]{0,6})\s*\)\s*$"#
+            : #"\(\s*([A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ ]{0,15}?)\s*\(\s*(\d+(?:[.,]\d+)?)\s*([A-Za-zÀ-ỹĐđ]{0,6})\s*\)\s*\)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsRange = NSRange(text.startIndex..., in: text)
+        let matches = regex.matches(in: text, range: nsRange)
+        guard let last = matches.last,
+              let rRaw = Range(last.range(at: 0), in: text),
+              let rOuter = Range(last.range(at: 1), in: text),
+              let rFac = Range(last.range(at: 2), in: text),
+              let rSuf = Range(last.range(at: 3), in: text) else { return nil }
+        let fac = Double(String(text[rFac]).replacingOccurrences(of: ",", with: ".")) ?? 0
+        guard fac > 1 && fac <= 10000 else { return nil }
+        let sufKey = stripVn(String(text[rSuf])).lowercased()
+        if !sufKey.isEmpty && measureSuffixes.contains(sufKey) { return nil }
+        let inner = sufKey.isEmpty ? "Cái" : (abbrMap[sufKey] ?? titleCase(String(text[rSuf])))
+        return ParsedSpec(
+            raw: String(text[rRaw]),
+            outer: titleCase(String(text[rOuter])),
+            factor: fac,
+            innerUnit: inner
+        )
+    }
+
+    static func detectExtraUnit(for line: AIImportLineDraft) -> (unitName: String, mode: String, factor: Double, name: String)? {
+        let curName = line.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates: [(String, Bool, Bool)] = [
+            (curName, false, true),
+            (line.rawName, false, false),
+            (line.matchedProductName, false, false),
+            (line.unit, true, false)
+        ]
+        var found: ParsedSpec? = nil
+        var inCurName = false
+        for (txt, isUnit, isCur) in candidates {
+            if let s = parseSpec(from: txt, isUnitField: isUnit) {
+                found = s
+                inCurName = isCur
+                break
+            }
+        }
+        guard let spec = found else { return nil }
+        let baseRaw = line.unit.components(separatedBy: "(").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let baseKey = stripVn(baseRaw).lowercased()
+        let outerKey = stripVn(spec.outer).lowercased()
+        let innerKey = stripVn(spec.innerUnit).lowercased()
+        var mode = "split"
+        var unitName = spec.innerUnit
+        if !baseKey.isEmpty && baseKey != outerKey && baseKey == innerKey {
+            mode = "merge"
+            unitName = spec.outer
+        }
+        var autoName = ""
+        if inCurName && curName.contains(spec.raw) {
+            autoName = curName.replacingOccurrences(of: spec.raw, with: "(\(unitName))")
+                .replacingOccurrences(of: "  ", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return (unitName, mode, spec.factor, autoName)
+    }
+
+    static func skuSuffixCandidates(unitName: String) -> [String] {
+        let plain = stripVn(unitName).uppercased().filter { $0.isLetter || $0.isNumber || $0 == " " }
+        let words = plain.split(separator: " ").map(String.init)
+        guard let w0 = words.first, !w0.isEmpty else { return ["U"] }
+        var cands: [String] = [String(w0.prefix(1))]
+        if words.count > 1, let w1First = words[1].first {
+            cands.append("\(w0.prefix(1))\(w1First)")
+        }
+        if w0.count > 1 { cands.append(String(w0.prefix(2))) }
+        if w0.count > 2, let last = w0.last { cands.append("\(w0.prefix(1))\(last)") }
+        var seen = Set<String>()
+        return cands.filter { seen.insert($0).inserted }
+    }
+
+    static func buildAutoSku(mainSku: String, unitName: String, existingCodes: Set<String>) -> String {
+        let cleanMain = mainSku.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanMain.isEmpty, !unitName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        let lowerExisting = Set(existingCodes.map { $0.lowercased() })
+        let cands = skuSuffixCandidates(unitName: unitName)
+        for suf in cands {
+            let cand = "\(cleanMain)\(suf)"
+            if !lowerExisting.contains(cand.lowercased()) { return cand }
+        }
+        for n in 2..<100 {
+            let cand = "\(cleanMain)\(cands[0])\(n)"
+            if !lowerExisting.contains(cand.lowercased()) { return cand }
+        }
+        return ""
     }
 }
 
@@ -86,6 +246,11 @@ struct AIPurchaseImportSheet: View {
     @State private var paymentMethod: String = "Tiền mặt"
     @State private var amountPaidText: String = ""
     @State private var userEditedPaid = false
+    @State private var paperSubtotal: Double = 0
+    @State private var paperOldDebt: Double = 0
+    @State private var paperPaid: Double = 0
+    @State private var paperFinalDebt: Double = 0
+    @State private var filterMode: Int = 0 // 0 = Tất cả, 1 = Chưa duyệt, 2 = Đã duyệt
     @State private var lines: [AIImportLineDraft] = []
 
     // Multi-select lines to merge same attributes
@@ -175,7 +340,11 @@ struct AIPurchaseImportSheet: View {
                         lines[idx].name = prod.displayName
                         lines[idx].code = prod.code
                         lines[idx].unit = prod.unitDisplay
+                        lines[idx].oldCostPrice = prod.cost_price
                         lines[idx].oldSalePrice = prod.sale_price
+                        lines[idx].confidence = 100
+                        lines[idx].memoryMatched = false
+                        lines[idx].keepProductName = true
                         if prod.sale_price > 0 {
                             lines[idx].salePriceText = NHFormat.money(prod.sale_price)
                         }
@@ -615,15 +784,17 @@ struct AIPurchaseImportSheet: View {
                                 Text("Ghi nợ").tag("Ghi nợ")
                             }
                             .pickerStyle(.menu)
-                            .padding(.horizontal, 8)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 6)
                             .frame(height: 36)
                             .background(t.surface2)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
 
-                            TextField("Tiền đã trả", text: $amountPaidText)
+                            TextField("Đã trả NCC", text: $amountPaidText)
                                 .keyboardType(.numberPad)
                                 .multilineTextAlignment(.trailing)
-                                .padding(8)
+                                .padding(.horizontal, 8)
+                                .frame(height: 36)
                                 .background(t.surface2)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                 .moneyInputFormat($amountPaidText)
@@ -641,11 +812,11 @@ struct AIPurchaseImportSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(t.line, lineWidth: 1))
 
-                    // Items Header
+                    // Items Header & Status Filter Pills
                     VStack(spacing: 8) {
                         HStack {
                             let doneCount = lines.filter(\.verified).count
-                            Text("Chi tiết hàng nhập (\(doneCount)/\(lines.count) đã duyệt)")
+                            Text("Hàng nhập · \(doneCount)/\(lines.count)")
                                 .font(.subheadline.weight(.bold))
                                 .foregroundColor(t.ink)
                             Spacer()
@@ -664,257 +835,34 @@ struct AIPurchaseImportSheet: View {
                                     note: ""
                                 ))
                             } label: {
-                                Label("Thêm dòng", systemImage: "plus")
+                                Text("+ Thêm dòng")
+                                    .font(.caption.weight(.bold))
                             }
                             .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, compact: true))
                         }
 
-                        if lines.count >= 2 && selectedLineIds.isEmpty {
-                            Text("Tích ô tròn bên trái để chọn nhiều dòng và gộp · Tích ✓ để đánh dấu đã duyệt.")
-                                .font(.caption2)
-                                .foregroundColor(t.muted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        if !lines.isEmpty {
+                            let doneCount = lines.filter(\.verified).count
+                            let todoCount = lines.count - doneCount
+                            HStack(spacing: 6) {
+                                aiFilterPill("Tất cả · \(lines.count)", tag: 0, t: t)
+                                aiFilterPill("Chưa duyệt · \(todoCount)", tag: 1, t: t)
+                                aiFilterPill("Đã duyệt · \(doneCount)", tag: 2, t: t)
+                                Spacer()
+                            }
                         }
                     }
 
                     // Editable Lines
-                    ForEach($lines) { $line in
-                        let isChecked = selectedLineIds.contains(line.id)
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 6) {
-                                Button {
-                                    if isChecked { selectedLineIds.remove(line.id) }
-                                    else { selectedLineIds.insert(line.id) }
-                                    Haptics.light()
-                                } label: {
-                                    Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 20))
-                                        .foregroundColor(isChecked ? t.accent : t.muted.opacity(0.7))
-                                }
-                                .buttonStyle(.plain)
-
-                                // Theme-consistent "Tìm" vs "Tạo mới" buttons (active = solid theme accent, inactive = dimmed)
-                                let isMatchedActive = !line.createNew && !line.createSameAttr && line.matchedProductId != nil
-                                let isNewActive = !isMatchedActive
-
-                                Button {
-                                    matchingLineId = line.id
-                                } label: {
-                                    Text("Tìm")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 28)
-                                        .background(t.accent)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        .opacity(isMatchedActive ? 1.0 : 0.34)
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    line.matchedProductId = nil
-                                    line.createNew = true
-                                    line.createSameAttr = false
-                                    line.attrName = ""
-                                    line.attrValue = ""
-                                    line.refProductId = nil
-                                    line.refProductName = ""
-                                    Haptics.light()
-                                } label: {
-                                    Text("Tạo mới")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 11)
-                                        .frame(height: 28)
-                                        .background(t.accent)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        .opacity(isNewActive ? 1.0 : 0.34)
-                                }
-                                .buttonStyle(.plain)
-
-                                if line.createSameAttr {
-                                    Text("Gộp: \(line.attrValue)")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(t.secondaryFill)
-                                        .clipShape(Capsule())
-                                }
-
-                                Spacer()
-
-                                // Verified checkmark button right next to Delete (auto-saves draft to server!)
-                                Button {
-                                    line.verified.toggle()
-                                    Haptics.light()
-                                    Task { await persistPendingDraft(silent: false) }
-                                } label: {
-                                    Image(systemName: line.verified ? "checkmark.circle.fill" : "checkmark.circle")
-                                        .font(.system(size: 21, weight: .semibold))
-                                        .foregroundColor(line.verified ? t.success : t.muted)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Xác nhận đã duyệt dòng này")
-
-                                Button {
-                                    selectedLineIds.remove(line.id)
-                                    lines.removeAll(where: { $0.id == line.id })
-                                    Task { await persistPendingDraft(silent: true) }
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .foregroundColor(t.danger)
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            if line.createSameAttr {
-                                HStack(spacing: 6) {
-                                    Text("Phân loại: \(line.attrName): \(line.attrValue)")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundColor(t.accent)
-                                    if !line.refProductName.isEmpty {
-                                        Text("· Theo SP có sẵn: \(line.refProductName)")
-                                            .font(.caption2)
-                                            .foregroundColor(t.muted)
-                                            .lineLimit(1)
-                                    } else {
-                                        Text("· Tạo nhóm mới")
-                                            .font(.caption2)
-                                            .foregroundColor(t.muted)
-                                    }
-                                }
-                            }
-
-                            TextField("Tên hàng hóa *", text: $line.name)
-                                .font(.subheadline.weight(.semibold))
-                                .padding(8)
-                                .background(t.surface2)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("SKU")
-                                        .font(.caption2).foregroundColor(t.muted)
-                                    TextField("Tự tạo", text: $line.code)
-                                        .textInputAutocapitalization(.characters)
-                                        .font(.caption.weight(.bold))
-                                        .padding(7)
-                                        .background(t.surface2)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("ĐVT")
-                                        .font(.caption2).foregroundColor(t.muted)
-                                    TextField("Cái", text: $line.unit)
-                                        .font(.caption.weight(.semibold))
-                                        .frame(width: 58)
-                                        .padding(7)
-                                        .background(t.surface2)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("SL")
-                                        .font(.caption2).foregroundColor(t.muted)
-                                    TextField("1", text: $line.qtyText)
-                                        .keyboardType(.decimalPad)
-                                        .font(.caption.weight(.bold))
-                                        .frame(width: 52)
-                                        .padding(7)
-                                        .background(t.surface2)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                                }
-                                // Unit Conversion Divider (e.g., Thùng 12 -> enter 12 -> qty*12 & importPrice/12)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Quy đổi")
-                                        .font(.caption2).foregroundColor(t.muted)
-                                    HStack(spacing: 4) {
-                                        TextField("VD:12", text: $line.convText)
-                                            .keyboardType(.decimalPad)
-                                            .font(.caption.weight(.bold))
-                                            .frame(width: 48)
-                                            .padding(7)
-                                            .background(t.surface2)
-                                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                                        Button {
-                                            if let factor = Double(line.convText.replacingOccurrences(of: ",", with: ".")), factor > 1 {
-                                                let newQty = line.qtyNum * factor
-                                                let newImport = (line.importPriceNum / factor).rounded()
-                                                // Priority: keep existing product sale price (rounded 1,000đ) if still profitable, else suggest import*1.25 rounded to 1,000đ!
-                                                let suggestedSale: Double
-                                                if line.oldSalePrice > newImport && line.oldSalePrice > 0 {
-                                                    suggestedSale = max(1000, (line.oldSalePrice / 1000.0).rounded() * 1000.0)
-                                                } else if newImport > 0 {
-                                                    suggestedSale = max(1000, ((newImport * 1.25) / 1000.0).rounded() * 1000.0)
-                                                } else {
-                                                    suggestedSale = 0
-                                                }
-                                                line.qtyText = NHFormat.qty(newQty)
-                                                line.importPriceText = NHFormat.money(newImport)
-                                                if suggestedSale > 0 {
-                                                    line.salePriceText = NHFormat.money(suggestedSale)
-                                                }
-                                                let lowerU = line.unit.lowercased()
-                                                if lowerU.contains("thùng") || lowerU.contains("hộp") || lowerU.contains("lốc") || lowerU.contains("bịch") || lowerU.contains("bao") {
-                                                    line.unit = "Cái"
-                                                }
-                                                line.convText = ""
-                                                Haptics.success()
-                                                store.showToast("Đã quy đổi ×\(NHFormat.qty(factor)) SL, giá bán \(NHFormat.money(suggestedSale))đ")
-                                            }
-                                        } label: {
-                                            Text("÷")
-                                                .font(.caption.weight(.heavy))
-                                                .foregroundColor(.white)
-                                                .frame(width: 28, height: 28)
-                                                .background(t.secondaryFill)
-                                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                                        }
-                                        .buttonStyle(.plain)
-                                        .disabled((Double(line.convText.replacingOccurrences(of: ",", with: ".")) ?? 0) <= 1)
-                                    }
-                                }
-                            }
-
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Giá nhập")
-                                        .font(.caption2).foregroundColor(t.muted)
-                                    TextField("0", text: $line.importPriceText)
-                                        .keyboardType(.numberPad)
-                                        .font(.caption.weight(.bold))
-                                        .padding(7)
-                                        .background(t.surface2)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                                        .moneyInputFormat($line.importPriceText)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Giá bán gợi ý")
-                                        .font(.caption2).foregroundColor(t.muted)
-                                    TextField("0", text: $line.salePriceText)
-                                        .keyboardType(.numberPad)
-                                        .font(.caption.weight(.bold))
-                                        .foregroundColor(t.accent)
-                                        .padding(7)
-                                        .background(t.surface2)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                                        .moneyInputFormat($line.salePriceText)
-                                }
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text("Thành tiền")
-                                        .font(.caption2).foregroundColor(t.muted)
-                                    Text(NHFormat.money(line.lineTotal))
-                                        .font(.subheadline.weight(.bold))
-                                        .foregroundColor(t.ink)
-                                        .monospacedDigit()
-                                        .padding(.top, 6)
-                                }
-                            }
+                    ForEach(Array(lines.indices), id: \.self) { idx in
+                        if shouldShowLine(lines[idx]) {
+                            aiLineCardView(idx: idx, t: t)
                         }
-                        .padding(12)
-                        .background(line.verified ? t.successSoft.opacity(0.45) : t.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(line.verified ? t.success.opacity(0.6) : t.line, lineWidth: line.verified ? 1.4 : 1))
+                    }
+
+                    // Paper Reconciliation Card
+                    if hasPaperReconcileInfo {
+                        paperReconcileCardView(t: t)
                     }
 
                     // Summary & Confirm Import Card AT THE END OF THE SCROLL LIST (never floats above keyboard!)
@@ -1023,7 +971,655 @@ struct AIPurchaseImportSheet: View {
         }
     }
 
-    // MARK: - Helpers & API Calls
+    // MARK: - Line Card, Filter Pills & Paper Reconciliation
+
+    private func shouldShowLine(_ line: AIImportLineDraft) -> Bool {
+        if filterMode == 1 { return !line.verified }
+        if filterMode == 2 { return line.verified }
+        return true
+    }
+
+    private func aiFilterPill(_ title: String, tag: Int, t: NHThemeId) -> some View {
+        let active = filterMode == tag
+        return Button {
+            filterMode = tag
+            Haptics.light()
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.bold))
+                .foregroundColor(active ? .white : t.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(active ? t.accent : t.surface2)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var hasPaperReconcileInfo: Bool {
+        paperSubtotal > 0 || paperOldDebt > 0 || paperPaid > 0 || paperFinalDebt > 0 || selectedSupplierId != nil
+    }
+
+    private var currentPaidNum: Double {
+        if paymentMethod == "Ghi nợ" { return 0 }
+        if userEditedPaid {
+            return max(0, (Double(amountPaidText.replacingOccurrences(of: ",", with: "")) ?? subtotal).rounded())
+        }
+        return subtotal
+    }
+
+    private func paperReconcileCardView(t: NHThemeId) -> some View {
+        let sup = selectedSupplierId.flatMap { sid in store.suppliers.first(where: { $0.id == sid }) }
+        let sysOld = (sup?.debt ?? 0).rounded()
+        let paidVal = currentPaidNum
+        let debtDelta = sup != nil ? (subtotal - paidVal).rounded() : max(0, (subtotal - paidVal).rounded())
+        let sysTotalBeforePay = sysOld + subtotal
+        let sysNew = sysOld + debtDelta
+        let refSub = paperSubtotal > 0 ? paperSubtotal : subtotal
+        let finalIsBeforePay = paperFinalDebt > 0 && (
+            abs(paperFinalDebt - (paperOldDebt + refSub)) < 100 ||
+            (sup != nil && abs(paperFinalDebt - sysTotalBeforePay) < 100)
+        )
+        let finalIsAfterPay = paperFinalDebt > 0 && paperPaid > 0 && !finalIsBeforePay &&
+            abs(paperFinalDebt - (paperOldDebt + refSub - paperPaid)) < 100
+
+        var diffs: [String] = []
+        if paperSubtotal > 0 && abs(paperSubtotal - subtotal) >= 100 {
+            let d = subtotal - paperSubtotal
+            diffs.append("Tiền hàng: Toa \(NHFormat.money(paperSubtotal)) vs Bảng \(NHFormat.money(subtotal)) · Lệch \(d > 0 ? "+" : "")\(NHFormat.money(d))")
+        }
+        if sup != nil && paperOldDebt > 0 && abs(paperOldDebt - sysOld) >= 100 {
+            let d = sysOld - paperOldDebt
+            diffs.append("Nợ cũ: Toa \(NHFormat.money(paperOldDebt)) vs HT \(NHFormat.money(sysOld)) · Lệch \(d > 0 ? "+" : "")\(NHFormat.money(d))")
+        }
+        if paperFinalDebt > 0 {
+            let target: Double
+            let label: String
+            if finalIsBeforePay {
+                target = sup != nil ? sysTotalBeforePay : (paperOldDebt + subtotal)
+                label = "Tổng trước TT"
+            } else if finalIsAfterPay {
+                target = sup != nil ? sysNew : (paperOldDebt + subtotal - paidVal)
+                label = "Nợ sau TT"
+            } else {
+                let tBefore = sup != nil ? sysTotalBeforePay : (paperOldDebt + subtotal)
+                let tAfter = sup != nil ? sysNew : (paperOldDebt + subtotal - paidVal)
+                target = abs(paperFinalDebt - tBefore) <= abs(paperFinalDebt - tAfter) ? tBefore : tAfter
+                label = "Nợ cuối"
+            }
+            if abs(paperFinalDebt - target) >= 100 {
+                let d = target - paperFinalDebt
+                diffs.append("\(label): Toa \(NHFormat.money(paperFinalDebt)) vs HT \(NHFormat.money(target)) · Lệch \(d > 0 ? "+" : "")\(NHFormat.money(d))")
+            }
+        }
+        let hasWarn = !diffs.isEmpty
+
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(hasWarn ? "Cảnh báo lệch số liệu" : "Đối chiếu toa giấy khớp")
+                .font(.caption.weight(.bold))
+                .foregroundColor(hasWarn ? t.danger : t.success)
+            if paperSubtotal > 0 {
+                Text("Tiền hàng toa: \(NHFormat.money(paperSubtotal))")
+                    .font(.caption2).foregroundColor(t.ink)
+            }
+            if paperOldDebt > 0 {
+                Text("Nợ cũ toa: \(NHFormat.money(paperOldDebt))")
+                    .font(.caption2).foregroundColor(t.ink)
+            }
+            if paperFinalDebt > 0 {
+                Text("\(finalIsBeforePay ? "Tổng trước TT toa" : "Nợ cuối toa"): \(NHFormat.money(paperFinalDebt))")
+                    .font(.caption2.weight(.semibold)).foregroundColor(t.accent)
+            }
+            if paperPaid > 0 {
+                Text("TT ghi trên toa: \(NHFormat.money(paperPaid))")
+                    .font(.caption2.weight(.semibold)).foregroundColor(t.success)
+            }
+            if let sup {
+                Text("\(sup.name): Nợ cũ \(NHFormat.money(sysOld)) + Đơn \(NHFormat.money(subtotal)) − Trả \(NHFormat.money(paidVal)) → Sau phiếu \(NHFormat.money(sysNew))")
+                    .font(.caption2).foregroundColor(t.muted)
+            }
+            if hasWarn {
+                Divider().overlay(t.danger.opacity(0.3)).padding(.vertical, 2)
+                ForEach(diffs, id: \.self) { msg in
+                    Text(msg)
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(t.danger)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(hasWarn ? t.dangerSoft : t.successSoft.opacity(0.55))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(hasWarn ? t.danger.opacity(0.7) : t.success.opacity(0.5), lineWidth: 1))
+    }
+
+    private func aiLineCardView(idx: Int, t: NHThemeId) -> some View {
+        let line = lines[idx]
+        let isChecked = selectedLineIds.contains(line.id)
+        let isMatched = !line.createNew && line.matchedProductId != nil
+        let confNum = isMatched ? (line.memoryMatched ? 100 : Int((line.confidence > 0 ? line.confidence : 100).rounded())) : Int(line.confidence.rounded())
+        let confText = isMatched ? "\(confNum)%" : "Mới"
+        let confColor: Color = !isMatched ? t.muted : (confNum >= 85 ? t.success : (confNum >= 50 ? t.accent : t.danger))
+        let hasPaperDiff = !line.rawName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        return VStack(alignment: .leading, spacing: 6) {
+            // Main Line Card
+            VStack(alignment: .leading, spacing: 8) {
+                // Header action bar
+                HStack(spacing: 8) {
+                    Button {
+                        if isChecked { selectedLineIds.remove(line.id) }
+                        else { selectedLineIds.insert(line.id) }
+                        Haptics.light()
+                    } label: {
+                        Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 19))
+                            .foregroundColor(isChecked ? t.accent : t.muted.opacity(0.6))
+                    }
+                    .buttonStyle(.plain)
+
+                    Text("\(idx + 1)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(t.muted)
+                        .frame(minWidth: 16)
+
+                    // Compact link actions (web-style clean text links)
+                    Button {
+                        matchingLineId = line.id
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(t.accent)
+                            .frame(width: 28, height: 28)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        lines[idx].createSameAttr.toggle()
+                        if lines[idx].createSameAttr {
+                            lines[idx].showAttrEditor = true
+                            lines[idx].matchedProductId = nil
+                            lines[idx].createNew = true
+                            if lines[idx].attrName.isEmpty { lines[idx].attrName = "LOẠI" }
+                        }
+                        Haptics.light()
+                    } label: {
+                        Text("Thuộc tính")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(line.createSameAttr ? .white : t.accent)
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
+                            .background(line.createSameAttr ? t.accent : t.accentSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        addExtraUnit(toLineAt: idx)
+                    } label: {
+                        Text("+ ĐVT")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(t.accent)
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button {
+                        lines[idx].verified.toggle()
+                        Haptics.light()
+                        Task { await persistPendingDraft(silent: false) }
+                    } label: {
+                        Image(systemName: line.verified ? "checkmark.circle.fill" : "checkmark.circle")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundColor(line.verified ? t.success : t.muted)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        selectedLineIds.remove(line.id)
+                        lines.remove(at: idx)
+                        Task { await persistPendingDraft(silent: true) }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 15))
+                            .foregroundColor(t.danger)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Unified Name Cell: % pill + editable name + ALWAYS visible "Trên toa" raw name!
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(confText)
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(confColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(confColor.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+
+                        TextField("Tên hàng hóa", text: $lines[idx].name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(t.ink)
+                    }
+
+                    if hasPaperDiff {
+                        Text("Trên toa: \(line.rawName)")
+                            .font(.caption)
+                            .foregroundColor(t.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(t.surface2)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+
+                // Attribute Editor Row (when Same Attribute toggled ON or has attribute value)
+                if line.createSameAttr || line.showAttrEditor || !line.attrValue.isEmpty {
+                    HStack(spacing: 6) {
+                        TextField("Tên TT", text: $lines[idx].attrName)
+                            .font(.caption.weight(.bold))
+                            .frame(width: 78)
+                            .padding(7)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+
+                        TextField("Giá trị thuộc tính", text: $lines[idx].attrValue)
+                            .font(.caption.weight(.semibold))
+                            .padding(7)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+
+                        if !line.refProductName.isEmpty {
+                            Text(line.refProductName)
+                                .font(.caption2)
+                                .foregroundColor(t.muted)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                // Compact SKU / Unit / Qty / Conv row
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("SKU")
+                            .font(.caption2).foregroundColor(t.muted)
+                        TextField("Tự tạo", text: $lines[idx].code)
+                            .textInputAutocapitalization(.characters)
+                            .font(.caption.weight(.bold))
+                            .padding(7)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .onChange(of: lines[idx].code) { _ in
+                                refreshAutoExtraUnitSkus(forLineAt: idx)
+                            }
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ĐVT")
+                            .font(.caption2).foregroundColor(t.muted)
+                        TextField("Cái", text: $lines[idx].unit)
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 58)
+                            .padding(7)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("SL")
+                            .font(.caption2).foregroundColor(t.muted)
+                        TextField("1", text: $lines[idx].qtyText)
+                            .keyboardType(.decimalPad)
+                            .font(.caption.weight(.bold))
+                            .frame(width: 48)
+                            .padding(7)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Quy đổi")
+                            .font(.caption2).foregroundColor(t.muted)
+                        HStack(spacing: 3) {
+                            TextField("12", text: $lines[idx].convText)
+                                .keyboardType(.decimalPad)
+                                .font(.caption.weight(.bold))
+                                .frame(width: 42)
+                                .padding(7)
+                                .background(t.surface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                            Button {
+                                applyQuickDividerConversion(idx: idx)
+                            } label: {
+                                Text("÷")
+                                    .font(.caption.weight(.heavy))
+                                    .foregroundColor(.white)
+                                    .frame(width: 26, height: 28)
+                                    .background(t.secondaryFill)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled((Double(line.convText.replacingOccurrences(of: ",", with: ".")) ?? 0) <= 1)
+                        }
+                    }
+                }
+
+                // Import Price / Sale Price / Line Total row (with Vốn cũ & Bán cũ)
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Giá nhập")
+                            .font(.caption2).foregroundColor(t.muted)
+                        TextField("0", text: $lines[idx].importPriceText)
+                            .keyboardType(.numberPad)
+                            .font(.caption.weight(.bold))
+                            .padding(7)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .moneyInputFormat($lines[idx].importPriceText)
+                        if line.oldCostPrice > 0 {
+                            Text("Vốn cũ: \(NHFormat.money(line.oldCostPrice))")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(t.muted)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Giá bán")
+                            .font(.caption2).foregroundColor(t.muted)
+                        TextField("0", text: $lines[idx].salePriceText)
+                            .keyboardType(.numberPad)
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(t.accent)
+                            .padding(7)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .moneyInputFormat($lines[idx].salePriceText)
+                        if line.oldSalePrice > 0 {
+                            Text("Bán cũ: \(NHFormat.money(line.oldSalePrice))")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(t.muted)
+                        }
+                    }
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("Thành tiền")
+                            .font(.caption2).foregroundColor(t.muted)
+                        Text(NHFormat.money(line.lineTotal))
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(t.ink)
+                            .monospacedDigit()
+                            .padding(.top, 6)
+                    }
+                }
+            }
+            .padding(12)
+            .background(line.verified ? t.successSoft.opacity(0.45) : t.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(line.verified ? t.success.opacity(0.6) : t.line, lineWidth: line.verified ? 1.4 : 1))
+
+            // Indented Extra Unit Sub-Cards (Chia nhỏ / Gộp lớn)
+            ForEach(Array(lines[idx].extraUnits.indices), id: \.self) { euIdx in
+                aiExtraUnitSubCard(lineIdx: idx, euIdx: euIdx, t: t)
+            }
+        }
+    }
+
+    private func aiExtraUnitSubCard(lineIdx: Int, euIdx: Int, t: NHThemeId) -> some View {
+        let parent = lines[lineIdx]
+        let eu = parent.extraUnits[euIdx]
+        let isSplit = eu.mode == "split"
+        let baseUnit = parent.unit.components(separatedBy: "(").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Cái"
+        let euCost = isSplit ? (parent.importPriceNum / eu.factorNum).rounded() : (parent.importPriceNum * eu.factorNum).rounded()
+        let euQty = isSplit ? ((parent.qtyNum * eu.factorNum) * 1000).rounded() / 1000 : ((parent.qtyNum / eu.factorNum) * 1000).rounded() / 1000
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("↳ \(eu.fromDb ? "ĐVT phụ" : "ĐVT mới")")
+                    .font(.caption2.weight(.bold))
+                    .foregroundColor(t.accent)
+                TextField("Tên SP ĐVT phụ", text: $lines[lineIdx].extraUnits[euIdx].name)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .background(t.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .onChange(of: lines[lineIdx].extraUnits[euIdx].name) { _ in
+                        lines[lineIdx].extraUnits[euIdx].nameAuto = false
+                    }
+                Button {
+                    lines[lineIdx].extraUnits.remove(at: euIdx)
+                    Task { await persistPendingDraft(silent: true) }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13))
+                        .foregroundColor(t.danger)
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 5) {
+                Button {
+                    lines[lineIdx].extraUnits[euIdx].mode = isSplit ? "merge" : "split"
+                    let newCost = (lines[lineIdx].extraUnits[euIdx].mode == "split")
+                        ? (parent.importPriceNum / eu.factorNum).rounded()
+                        : (parent.importPriceNum * eu.factorNum).rounded()
+                    if !eu.fromDb && newCost > 0 {
+                        lines[lineIdx].extraUnits[euIdx].salePriceText = NHFormat.money(max(1000, ((newCost * 1.25) / 1000.0).rounded() * 1000.0))
+                    }
+                    Haptics.light()
+                } label: {
+                    Text(isSplit ? "Chia nhỏ" : "Gộp lớn")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(isSplit ? .white : t.accent)
+                        .padding(.horizontal, 7)
+                        .frame(height: 24)
+                        .background(isSplit ? t.accent : t.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+
+                if isSplit {
+                    Text("1 \(baseUnit) =").font(.caption2.weight(.bold)).foregroundColor(t.ink)
+                    TextField("10", text: $lines[lineIdx].extraUnits[euIdx].factorText)
+                        .keyboardType(.decimalPad)
+                        .font(.caption2.weight(.bold))
+                        .multilineTextAlignment(.center)
+                        .frame(width: 40, height: 24)
+                        .background(t.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    TextField("Cái", text: $lines[lineIdx].extraUnits[euIdx].unitName)
+                        .font(.caption2.weight(.bold))
+                        .frame(width: 54, height: 24)
+                        .padding(.horizontal, 4)
+                        .background(t.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .onChange(of: lines[lineIdx].extraUnits[euIdx].unitName) { newVal in
+                            onExtraUnitNameChanged(lineIdx: lineIdx, euIdx: euIdx, newUnitName: newVal)
+                        }
+                } else {
+                    Text("1").font(.caption2.weight(.bold)).foregroundColor(t.ink)
+                    TextField("Thùng", text: $lines[lineIdx].extraUnits[euIdx].unitName)
+                        .font(.caption2.weight(.bold))
+                        .frame(width: 56, height: 24)
+                        .padding(.horizontal, 4)
+                        .background(t.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .onChange(of: lines[lineIdx].extraUnits[euIdx].unitName) { newVal in
+                            onExtraUnitNameChanged(lineIdx: lineIdx, euIdx: euIdx, newUnitName: newVal)
+                        }
+                    Text("=").font(.caption2.weight(.bold)).foregroundColor(t.ink)
+                    TextField("10", text: $lines[lineIdx].extraUnits[euIdx].factorText)
+                        .keyboardType(.decimalPad)
+                        .font(.caption2.weight(.bold))
+                        .multilineTextAlignment(.center)
+                        .frame(width: 40, height: 24)
+                        .background(t.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    Text(baseUnit).font(.caption2.weight(.bold)).foregroundColor(t.ink)
+                }
+
+                Spacer()
+                Text("SKU:")
+                    .font(.caption2).foregroundColor(t.muted)
+                TextField("Tự động", text: $lines[lineIdx].extraUnits[euIdx].code)
+                    .textInputAutocapitalization(.characters)
+                    .font(.caption2.weight(.bold))
+                    .frame(width: 68, height: 24)
+                    .padding(.horizontal, 4)
+                    .background(t.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+
+            HStack(spacing: 8) {
+                Text("+\(NHFormat.qty(euQty))")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(t.accent)
+                Spacer()
+                Text("Vốn: \(NHFormat.money(euCost))")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(t.muted)
+                Text("Bán:")
+                    .font(.caption2).foregroundColor(t.muted)
+                TextField("0", text: $lines[lineIdx].extraUnits[euIdx].salePriceText)
+                    .keyboardType(.numberPad)
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(t.accent)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 82)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .background(t.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .moneyInputFormat($lines[lineIdx].extraUnits[euIdx].salePriceText)
+            }
+        }
+        .padding(10)
+        .padding(.leading, 8)
+        .background(t.accentSoft.opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(t.accent.opacity(0.35), lineWidth: 1)
+        )
+        .padding(.leading, 14)
+    }
+
+    private func applyQuickDividerConversion(idx: Int) {
+        let line = lines[idx]
+        guard let factor = Double(line.convText.replacingOccurrences(of: ",", with: ".")), factor > 1 else { return }
+        let newQty = line.qtyNum * factor
+        let newImport = (line.importPriceNum / factor).rounded()
+        let suggestedSale: Double
+        if line.oldSalePrice > newImport && line.oldSalePrice > 0 {
+            suggestedSale = max(1000, (line.oldSalePrice / 1000.0).rounded() * 1000.0)
+        } else if newImport > 0 {
+            suggestedSale = max(1000, ((newImport * 1.25) / 1000.0).rounded() * 1000.0)
+        } else {
+            suggestedSale = 0
+        }
+        lines[idx].qtyText = NHFormat.qty(newQty)
+        lines[idx].importPriceText = NHFormat.money(newImport)
+        if suggestedSale > 0 { lines[idx].salePriceText = NHFormat.money(suggestedSale) }
+        let lowerU = line.unit.lowercased()
+        if lowerU.contains("thùng") || lowerU.contains("hộp") || lowerU.contains("lốc") || lowerU.contains("bịch") || lowerU.contains("bao") {
+            lines[idx].unit = "Cái"
+        }
+        lines[idx].convText = ""
+        Haptics.success()
+        store.showToast("Đã quy đổi ×\(NHFormat.qty(factor))")
+    }
+
+    private func existingAllSkuCodes(excludingLine lineIdx: Int? = nil, excludingEu euIdx: Int? = nil) -> Set<String> {
+        var set = Set(store.products.map { $0.code })
+        for (i, l) in lines.enumerated() {
+            if !l.code.isEmpty { set.insert(l.code) }
+            for (j, e) in l.extraUnits.enumerated() {
+                if !(lineIdx == i && euIdx == j) && !e.code.isEmpty { set.insert(e.code) }
+            }
+        }
+        return set
+    }
+
+    private func addExtraUnit(toLineAt idx: Int) {
+        let line = lines[idx]
+        let smallUnits: Set<String> = ["cái", "chiếc", "con", "viên", "mũi", "lạng", "gói", "lọ", "chai", "ống", "tờ", "mét", "m", "cm"]
+        let baseLow = line.unit.components(separatedBy: "(").first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        var mode = smallUnits.contains(baseLow) ? "merge" : "split"
+        var unitName = mode == "split" ? "Cái" : "Thùng"
+        var factor: Double = 10
+        var autoName = ""
+
+        if let parsed = AIUnitSpecParser.detectExtraUnit(for: line) {
+            let dup = line.extraUnits.contains {
+                $0.unitName.lowercased() == parsed.unitName.lowercased() && $0.factorNum == parsed.factor
+            }
+            if !dup {
+                mode = parsed.mode
+                unitName = parsed.unitName
+                factor = parsed.factor
+                autoName = parsed.name
+            }
+        }
+
+        let imp = line.importPriceNum
+        let euCost = mode == "split" ? (imp / factor).rounded() : (imp * factor).rounded()
+        let euSale = euCost > 0 ? max(1000, ((euCost * 1.25) / 1000.0).rounded() * 1000.0) : 0
+        let autoSku = AIUnitSpecParser.buildAutoSku(
+            mainSku: line.code,
+            unitName: unitName,
+            existingCodes: existingAllSkuCodes()
+        )
+        lines[idx].extraUnits.append(AIImportExtraUnitDraft(
+            code: autoSku,
+            name: autoName,
+            unitName: unitName,
+            mode: mode,
+            factorText: NHFormat.qty(factor),
+            salePriceText: NHFormat.money(euSale),
+            fromDb: false,
+            codeAuto: true,
+            nameAuto: true
+        ))
+        Haptics.light()
+    }
+
+    private func onExtraUnitNameChanged(lineIdx: Int, euIdx: Int, newUnitName: String) {
+        let eu = lines[lineIdx].extraUnits[euIdx]
+        guard !eu.fromDb else { return }
+        if eu.codeAuto {
+            let nextSku = AIUnitSpecParser.buildAutoSku(
+                mainSku: lines[lineIdx].code,
+                unitName: newUnitName,
+                existingCodes: existingAllSkuCodes(excludingLine: lineIdx, excludingEu: euIdx)
+            )
+            lines[lineIdx].extraUnits[euIdx].code = nextSku
+        }
+        if eu.nameAuto {
+            let curName = lines[lineIdx].name
+            if let spec = AIUnitSpecParser.parseSpec(from: curName, isUnitField: false), curName.contains(spec.raw) {
+                lines[lineIdx].extraUnits[euIdx].name = curName.replacingOccurrences(of: spec.raw, with: "(\(newUnitName))")
+                    .replacingOccurrences(of: "  ", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+    }
+
+    private func refreshAutoExtraUnitSkus(forLineAt idx: Int) {
+        for euIdx in lines[idx].extraUnits.indices {
+            if !lines[idx].extraUnits[euIdx].fromDb && lines[idx].extraUnits[euIdx].codeAuto {
+                lines[idx].extraUnits[euIdx].code = AIUnitSpecParser.buildAutoSku(
+                    mainSku: lines[idx].code,
+                    unitName: lines[idx].extraUnits[euIdx].unitName,
+                    existingCodes: existingAllSkuCodes(excludingLine: idx, excludingEu: euIdx)
+                )
+            }
+        }
+    }
 
     private var canRunParse: Bool {
         if inputKind == 0 { return uploadedPages.contains(where: { !$0.isPdf }) }
@@ -1117,6 +1713,11 @@ struct AIPurchaseImportSheet: View {
         paymentMethod = "Tiền mặt"
         amountPaidText = ""
         userEditedPaid = false
+        paperSubtotal = 0
+        paperOldDebt = 0
+        paperPaid = 0
+        paperFinalDebt = 0
+        filterMode = 0
         lines = [
             AIImportLineDraft(
                 matchedProductId: nil,
@@ -1145,9 +1746,15 @@ struct AIPurchaseImportSheet: View {
         noteText = parsed.note ?? "Nhập hàng AI"
         paymentMethod = "Tiền mặt"
         userEditedPaid = false
+        paperSubtotal = parsed.paper_subtotal ?? 0
+        paperOldDebt = parsed.paper_old_debt ?? 0
+        paperPaid = parsed.paper_paid ?? 0
+        paperFinalDebt = parsed.paper_final_debt ?? 0
+        filterMode = 0
 
         lines = (parsed.items ?? []).map { it in
-            let isMatched = (it.matched_product_id != nil) && (it.create_new != true)
+            let isSameAttr = it.create_same_attr ?? false
+            let isMatched = (it.matched_product_id != nil) && (it.create_new != true) && !isSameAttr
             let displayName = isMatched
                 ? (it.matched_db_name ?? it.matched_name ?? it.name ?? it.raw_name ?? "")
                 : (it.name ?? it.raw_name ?? "")
@@ -1155,10 +1762,37 @@ struct AIPurchaseImportSheet: View {
             let imp = it.import_price ?? 0
             let rawSale = (it.sale_price ?? 0) > 0 ? (it.sale_price ?? 0) : (it.suggested_sale_price ?? it.old_sale_price ?? 0)
             let sale = rawSale > 0 ? rawSale : (imp > 0 ? max(1000, ((imp * 1.25) / 1000.0).rounded() * 1000.0) : 0)
+            let attrN = (it.attr_name ?? it.new_attr_name ?? "LOẠI").trimmingCharacters(in: .whitespacesAndNewlines)
+            let attrV = (it.attr_value ?? it.new_attr_value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let eus: [AIImportExtraUnitDraft] = (it.extra_units ?? []).map { eu in
+                let mode = (eu.mode == "split" || eu.mode == "merge") ? eu.mode! : ((eu.conversion_value ?? 1) < 1 ? "split" : "merge")
+                let fac: Double = (eu.factor ?? 0) > 0 ? eu.factor! : (mode == "split" && (eu.conversion_value ?? 0) > 0 ? (1.0 / eu.conversion_value!).rounded() : max(1, eu.conversion_value ?? 1))
+                return AIImportExtraUnitDraft(
+                    dbId: eu.id,
+                    code: eu.code ?? "",
+                    name: eu.name ?? "",
+                    unitName: (eu.unit_name ?? "").isEmpty ? "Cái" : (eu.unit_name ?? "Cái"),
+                    mode: mode,
+                    factorText: NHFormat.qty(fac),
+                    oldCostPrice: eu.old_cost_price ?? 0,
+                    oldSalePrice: eu.old_sale_price ?? 0,
+                    salePriceText: NHFormat.money(eu.sale_price ?? eu.old_sale_price ?? 0),
+                    fromDb: (eu.from_db ?? false) || (eu.id != nil),
+                    codeAuto: (eu.code ?? "").isEmpty,
+                    nameAuto: (eu.name ?? "").isEmpty
+                )
+            }
             return AIImportLineDraft(
                 matchedProductId: isMatched ? it.matched_product_id : nil,
                 matchedProductName: it.matched_db_name ?? it.matched_name ?? "",
                 createNew: !isMatched,
+                createSameAttr: isSameAttr,
+                showAttrEditor: isSameAttr || !attrV.isEmpty,
+                keepProductName: it.keep_product_name ?? true,
+                attrName: attrN.isEmpty ? "LOẠI" : attrN,
+                attrValue: attrV,
+                refProductId: it.ref_product_id,
+                refProductName: it.ref_base_name ?? "",
                 rawName: it.raw_name ?? displayName,
                 name: displayName,
                 code: sku,
@@ -1166,9 +1800,13 @@ struct AIPurchaseImportSheet: View {
                 qtyText: NHFormat.qty(it.qty ?? 1),
                 importPriceText: NHFormat.money(imp),
                 salePriceText: NHFormat.money(sale),
+                oldCostPrice: it.old_cost_price ?? 0,
                 oldSalePrice: it.old_sale_price ?? 0,
+                confidence: it.confidence ?? 0,
+                memoryMatched: it.memory_matched ?? false,
                 verified: it.verified ?? false,
-                note: it.note ?? ""
+                note: it.note ?? "",
+                extraUnits: eus
             )
         }
         let tot = lines.reduce(0) { $0 + $1.lineTotal }
@@ -1192,11 +1830,38 @@ struct AIPurchaseImportSheet: View {
                 "qty": l.qtyNum,
                 "import_price": l.importPriceNum,
                 "sale_price": l.salePriceNum,
+                "old_cost_price": l.oldCostPrice,
                 "old_sale_price": l.oldSalePrice,
+                "confidence": l.confidence,
+                "memory_matched": l.memoryMatched,
                 "create_new": l.createNew || l.createSameAttr || l.matchedProductId == nil,
+                "create_same_attr": l.createSameAttr,
+                "new_attr_name": l.attrName,
+                "new_attr_value": l.attrValue,
+                "keep_product_name": l.keepProductName,
                 "verified": l.verified,
                 "note": l.note
             ]
+            if let refId = l.refProductId {
+                d["ref_product_id"] = refId
+                d["ref_base_name"] = l.refProductName
+            }
+            if !l.extraUnits.isEmpty {
+                d["extra_units"] = l.extraUnits.map { eu -> [String: Any] in
+                    var ed: [String: Any] = [
+                        "code": eu.code,
+                        "name": eu.name,
+                        "unit_name": eu.unitName,
+                        "mode": eu.mode,
+                        "factor": eu.factorNum,
+                        "conversion_value": eu.conversionValue,
+                        "sale_price": eu.salePriceNum,
+                        "from_db": eu.fromDb
+                    ]
+                    if let dbId = eu.dbId { ed["id"] = dbId }
+                    return ed
+                }
+            }
             if let mid = l.matchedProductId, !l.createNew, !l.createSameAttr {
                 d["matched_product_id"] = mid
                 d["matched_name"] = l.matchedProductName
@@ -1208,7 +1873,11 @@ struct AIPurchaseImportSheet: View {
             "supplier_phone": supplierPhone,
             "invoice_date": invoiceDate,
             "note": noteText,
-            "paper_subtotal": subtotal,
+            "paper_subtotal": paperSubtotal > 0 ? paperSubtotal : subtotal,
+            "paper_old_debt": paperOldDebt,
+            "paper_paid": paperPaid,
+            "paper_final_debt": paperFinalDebt,
+            "amount_paid": currentPaidNum,
             "items": itemsDicts
         ]
         if let sid = selectedSupplierId {
@@ -1271,8 +1940,20 @@ struct AIPurchaseImportSheet: View {
                     qty: l.qtyNum,
                     import_price: l.importPriceNum,
                     sale_price: l.salePriceNum,
-                    keep_product_name: !l.createSameAttr,
-                    note: l.note
+                    keep_product_name: !l.createSameAttr && l.keepProductName,
+                    note: l.note,
+                    extra_units: l.extraUnits.isEmpty ? nil : l.extraUnits.map { eu in
+                        AIExtraUnitPayload(
+                            id: eu.dbId,
+                            code: eu.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                            name: eu.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                            unit_name: eu.unitName.trimmingCharacters(in: .whitespacesAndNewlines),
+                            mode: eu.mode,
+                            factor: eu.factorNum,
+                            conversion_value: eu.conversionValue,
+                            sale_price: eu.salePriceNum
+                        )
+                    }
                 )
             }
         )

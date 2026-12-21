@@ -11,6 +11,7 @@ struct POSView: View {
     @FocusState private var isSearchFocused: Bool
     @State private var showBarcodeScanner = false
     @State private var showGhiTay = false
+    @State private var showVoiceSale = false
     @State private var showReturnSheet = false
     @State private var showCustomerPicker = false
     @State private var showCheckout = false
@@ -205,6 +206,9 @@ struct POSView: View {
         .sheet(isPresented: $showGhiTay) {
             POSGhiTaySheet()
         }
+        .sheet(isPresented: $showVoiceSale) {
+            VoiceSaleSheet()
+        }
         .sheet(isPresented: $showReturnSheet) {
             POSReturnSheet()
         }
@@ -371,6 +375,19 @@ struct POSView: View {
                 RoundedRectangle(cornerRadius: 11)
                     .stroke(isSearchFocused ? t.accent.opacity(0.6) : Color.clear, lineWidth: 1.2)
             )
+
+            Button {
+                isSearchFocused = false
+                showVoiceSale = true
+            } label: {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(t.accent)
+                    .frame(width: 40, height: 40)
+                    .background(t.accentSoft)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+            }
+            .accessibilityLabel("Bán hàng bằng giọng nói")
 
             Button {
                 isSearchFocused = false
