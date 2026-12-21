@@ -59,6 +59,9 @@ private struct AIImportLineDraft: Identifiable {
     var verified: Bool = false
     var note: String
     var extraUnits: [AIImportExtraUnitDraft] = []
+    var rawCode: String = ""
+    var rawUnit: String = ""
+    var detectedInnerUnit: String? = nil
 
     var qtyNum: Double {
         Double(qtyText.replacingOccurrences(of: ",", with: ".")) ?? 0
@@ -74,19 +77,34 @@ private struct AIImportLineDraft: Identifiable {
     }
 }
 
-// MARK: - Auto-parse unit conversion from "(Hộp (20))", "(Chai (12c))", "(Cuộn (22met))"
+// MARK: - Auto-parse unit & conversion from "(Hộp (20))", "(Chai (12c))", "(Hộp 12 cái)", "(Cuộn 100m)", "(Lốc)", "(Bịch 500g)"
 
 private enum AIUnitSpecParser {
-    private static let abbrMap: [String: String] = [
-        "c": "Cái", "cai": "Cái", "chiec": "Chiếc", "pcs": "Cái", "sp": "Cái",
-        "h": "Hộp", "hop": "Hộp", "v": "Viên", "vien": "Viên", "g": "Gói", "goi": "Gói",
-        "m": "Mét", "met": "Mét", "b": "Bịch", "bich": "Bịch", "cuon": "Cuộn", "chai": "Chai",
-        "lon": "Lon", "lo": "Lọ", "cay": "Cây", "bo": "Bộ", "doi": "Đôi", "cap": "Cặp",
-        "tam": "Tấm", "to": "Tờ", "thung": "Thùng", "loc": "Lốc", "vi": "Vỉ", "tui": "Túi",
-        "ong": "Ống", "cuc": "Cục", "thanh": "Thanh"
+    private static let knownUnitsMap: [String: String] = [
+        "cai": "Cái", "chiec": "Chiếc", "con": "Con", "vien": "Viên", "mui": "Mũi",
+        "goi": "Gói", "lo": "Lọ", "chai": "Chai", "lon": "Lon", "ong": "Ống",
+        "to": "Tờ", "met": "Mét", "m": "Mét", "hop": "Hộp", "thung": "Thùng",
+        "bich": "Bịch", "bao": "Bao", "bo": "Bộ", "doi": "Đôi", "cap": "Cặp",
+        "cuon": "Cuộn", "cay": "Cây", "tam": "Tấm", "loc": "Lốc", "vi": "Vỉ",
+        "tui": "Túi", "cuc": "Cục", "thanh": "Thanh", "kg": "Kg", "ky": "Kg",
+        "lang": "Lạng", "lit": "Lít", "binh": "Bình", "can": "Can", "xo": "Xô",
+        "hu": "Hũ", "day": "Dây", "soi": "Sợi", "cu": "Cuộn", "set": "Set"
     ]
+    private static let innerUnitMap: [String: String] = {
+        var map = knownUnitsMap
+        map["c"] = "Cái"
+        map["pcs"] = "Cái"
+        map["sp"] = "Cái"
+        map["h"] = "Hộp"
+        map["b"] = "Bịch"
+        map["th"] = "Thùng"
+        return map
+    }()
+    // Measurement/electrical suffixes NEVER treated as countable sale units (e.g. 12V, 220V, 175g, 500g, 50ml)
     private static let measureSuffixes: Set<String> = [
-        "g", "gr", "gam", "kg", "mg", "ml", "l", "lit", "mm", "cm", "w", "kw", "a", "mah", "in", "inch"
+        "g", "gr", "gam", "kg", "ky", "mg", "ml", "l", "lit",
+        "mm", "cm", "w", "kw", "v", "volt", "a", "mah", "hz",
+        "in", "inch", "t", "ly", "li", "f", "p", "k"
     ]
 
     static func stripVn(_ s: String) -> String {
@@ -100,6 +118,14 @@ private enum AIUnitSpecParser {
             .capitalized(with: Locale(identifier: "vi"))
     }
 
+    static func cleanFallbackUnit(_ raw: String) -> String {
+        let base = raw.components(separatedBy: "(").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if base.isEmpty { return "" }
+        let key = stripVn(base).lowercased()
+        if let mapped = knownUnitsMap[key] { return mapped }
+        return titleCase(base)
+    }
+
     struct ParsedSpec {
         let raw: String
         let outer: String
@@ -107,30 +133,146 @@ private enum AIUnitSpecParser {
         let innerUnit: String
     }
 
+    struct ExtractedUnitAndConv {
+        let unit: String?
+        let factor: Double?
+        let innerUnit: String?
+    }
+
+    private static func buildParsedSpec(raw: String, outerRaw: String, facRaw: String, sufRaw: String, requireKnownOuter: Bool, requireKnownInner: Bool) -> ParsedSpec? {
+        let outerTrim = outerRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outerKey = stripVn(outerTrim).lowercased()
+        let outerUnit: String
+        if let known = knownUnitsMap[outerKey] {
+            outerUnit = known
+        } else if requireKnownOuter {
+            return nil
+        } else {
+            outerUnit = titleCase(outerTrim)
+        }
+        let fac = Double(facRaw.replacingOccurrences(of: ",", with: ".")) ?? 0
+        guard fac > 1 && fac <= 10000 else { return nil }
+        let sufKey = stripVn(sufRaw.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
+        if !sufKey.isEmpty && measureSuffixes.contains(sufKey) { return nil }
+        let inner: String
+        if sufKey.isEmpty {
+            inner = "Cái"
+        } else if let mapped = innerUnitMap[sufKey] {
+            inner = mapped
+        } else if requireKnownInner {
+            return nil
+        } else {
+            inner = titleCase(sufRaw)
+        }
+        return ParsedSpec(raw: raw, outer: outerUnit, factor: fac, innerUnit: inner)
+    }
+
     static func parseSpec(from text: String, isUnitField: Bool = false) -> ParsedSpec? {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let pattern = isUnitField
+        let nsRange = NSRange(text.startIndex..., in: text)
+
+        // 1. Nested parens: "(Hộp (20))", "(Chai (12c))", "(Cuộn (22met))", "(Thùng(8H))" or unit field "HỘP (20)"
+        let nestedPattern = isUnitField
             ? #"^\s*([A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ ]{0,15}?)\s*\(\s*(\d+(?:[.,]\d+)?)\s*([A-Za-zÀ-ỹĐđ]{0,6})\s*\)\s*$"#
             : #"\(\s*([A-Za-zÀ-ỹĐđ][A-Za-zÀ-ỹĐđ ]{0,15}?)\s*\(\s*(\d+(?:[.,]\d+)?)\s*([A-Za-zÀ-ỹĐđ]{0,6})\s*\)\s*\)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let nsRange = NSRange(text.startIndex..., in: text)
-        let matches = regex.matches(in: text, range: nsRange)
-        guard let last = matches.last,
-              let rRaw = Range(last.range(at: 0), in: text),
-              let rOuter = Range(last.range(at: 1), in: text),
-              let rFac = Range(last.range(at: 2), in: text),
-              let rSuf = Range(last.range(at: 3), in: text) else { return nil }
-        let fac = Double(String(text[rFac]).replacingOccurrences(of: ",", with: ".")) ?? 0
-        guard fac > 1 && fac <= 10000 else { return nil }
-        let sufKey = stripVn(String(text[rSuf])).lowercased()
-        if !sufKey.isEmpty && measureSuffixes.contains(sufKey) { return nil }
-        let inner = sufKey.isEmpty ? "Cái" : (abbrMap[sufKey] ?? titleCase(String(text[rSuf])))
-        return ParsedSpec(
-            raw: String(text[rRaw]),
-            outer: titleCase(String(text[rOuter])),
-            factor: fac,
-            innerUnit: inner
-        )
+        if let regex = try? NSRegularExpression(pattern: nestedPattern) {
+            let matches = regex.matches(in: text, range: nsRange)
+            for m in matches.reversed() {
+                if let rRaw = Range(m.range(at: 0), in: text),
+                   let rOuter = Range(m.range(at: 1), in: text),
+                   let rFac = Range(m.range(at: 2), in: text),
+                   let rSuf = Range(m.range(at: 3), in: text),
+                   let spec = buildParsedSpec(
+                       raw: String(text[rRaw]),
+                       outerRaw: String(text[rOuter]),
+                       facRaw: String(text[rFac]),
+                       sufRaw: String(text[rSuf]),
+                       requireKnownOuter: false,
+                       requireKnownInner: false
+                   ) {
+                    return spec
+                }
+            }
+        }
+
+        // 2. Single paren: "(Hộp 12 cái)", "(Hộp 100c)", "(Thùng 50 chai)", "(Cây 10 cuộn)", "(Cuộn 100m)", "(Hộp/20)", "(Bịch x 50)", "(Thùng-24)"
+        let singlePattern = isUnitField
+            ? #"^\s*([A-Za-zÀ-ỹĐđ]+)(?:[\s/xX×\-]+)(\d+(?:[.,]\d+)?)\s*([A-Za-zÀ-ỹĐđ]{0,6})\s*$"#
+            : #"\(\s*([A-Za-zÀ-ỹĐđ]+)(?:[\s/xX×\-]+)(\d+(?:[.,]\d+)?)\s*([A-Za-zÀ-ỹĐđ]{0,6})\s*\)"#
+        if let regex = try? NSRegularExpression(pattern: singlePattern) {
+            let matches = regex.matches(in: text, range: nsRange)
+            for m in matches.reversed() {
+                if let rRaw = Range(m.range(at: 0), in: text),
+                   let rOuter = Range(m.range(at: 1), in: text),
+                   let rFac = Range(m.range(at: 2), in: text),
+                   let rSuf = Range(m.range(at: 3), in: text),
+                   let spec = buildParsedSpec(
+                       raw: String(text[rRaw]),
+                       outerRaw: String(text[rOuter]),
+                       facRaw: String(text[rFac]),
+                       sufRaw: String(text[rSuf]),
+                       requireKnownOuter: true,
+                       requireKnownInner: true
+                   ) {
+                    return spec
+                }
+            }
+        }
+
+        return nil
+    }
+
+    static func extractUnitAndConv(name: String, fallbackUnit: String) -> ExtractedUnitAndConv {
+        // Priority 1: Nested or single conversion spec inside name
+        if let spec = parseSpec(from: name, isUnitField: false) {
+            return ExtractedUnitAndConv(unit: spec.outer, factor: spec.factor, innerUnit: spec.innerUnit)
+        }
+        // Priority 2: Conversion spec inside fallbackUnit (e.g. "HỘP (20)")
+        if let spec = parseSpec(from: fallbackUnit, isUnitField: true) {
+            return ExtractedUnitAndConv(unit: spec.outer, factor: spec.factor, innerUnit: spec.innerUnit)
+        }
+        // Priority 3: Unit + measurement or pure unit paren in name, e.g. "(Bịch 500g)", "(Chai 600ml)", "(Lốc)", "(Kg)", "(Cái)"
+        var p3Unit: String? = nil
+        let nsRange = NSRange(name.startIndex..., in: name)
+        let unitParenPattern = #"\(\s*([A-Za-zÀ-ỹĐđ]+)(?:\s+\d+(?:[.,]\d+)?\s*[A-Za-zÀ-ỹĐđ]{0,6})?\s*\)"#
+        if let regex = try? NSRegularExpression(pattern: unitParenPattern) {
+            for m in regex.matches(in: name, range: nsRange).reversed() {
+                if let rWord = Range(m.range(at: 1), in: name) {
+                    let key = stripVn(String(name[rWord])).lowercased()
+                    if let known = knownUnitsMap[key] {
+                        p3Unit = known
+                        break
+                    }
+                }
+            }
+        }
+        // Priority 4: Standalone conversion paren in name, e.g. "(12c)", "(20 cái)", "(100m)", "(20)"
+        let cleanFallback = cleanFallbackUnit(fallbackUnit)
+        let standalonePattern = #"\(\s*(\d+(?:[.,]\d+)?)\s*([A-Za-zÀ-ỹĐđ]{0,6})\s*\)"#
+        if let regex = try? NSRegularExpression(pattern: standalonePattern) {
+            for m in regex.matches(in: name, range: nsRange).reversed() {
+                if let rFac = Range(m.range(at: 1), in: name),
+                   let rSuf = Range(m.range(at: 2), in: name) {
+                    let fac = Double(String(name[rFac]).replacingOccurrences(of: ",", with: ".")) ?? 0
+                    guard fac > 1 && fac <= 10000 else { continue }
+                    let sufKey = stripVn(String(name[rSuf]).trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
+                    if !sufKey.isEmpty && measureSuffixes.contains(sufKey) { continue }
+                    let inner: String
+                    if sufKey.isEmpty {
+                        guard fac == fac.rounded() else { continue }
+                        inner = "Cái"
+                    } else if let mapped = innerUnitMap[sufKey] {
+                        inner = mapped
+                    } else {
+                        continue
+                    }
+                    let unitOut = p3Unit ?? (cleanFallback.isEmpty ? nil : cleanFallback)
+                    return ExtractedUnitAndConv(unit: unitOut, factor: fac, innerUnit: inner)
+                }
+            }
+        }
+        let unitOut = p3Unit ?? (cleanFallback.isEmpty ? nil : cleanFallback)
+        return ExtractedUnitAndConv(unit: unitOut, factor: nil, innerUnit: nil)
     }
 
     static func detectExtraUnit(for line: AIImportLineDraft) -> (unitName: String, mode: String, factor: Double, name: String)? {
@@ -1143,16 +1285,7 @@ struct AIPurchaseImportSheet: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        lines[idx].matchedProductId = nil
-                        lines[idx].createNew = true
-                        lines[idx].createSameAttr = false
-                        lines[idx].attrValue = ""
-                        lines[idx].refProductId = nil
-                        lines[idx].refProductName = ""
-                        lines[idx].showAttrEditor = false
-                        lines[idx].confidence = 0
-                        lines[idx].memoryMatched = false
-                        Haptics.light()
+                        switchLineToCreateNew(idx: idx)
                     } label: {
                         Text("Tạo mới")
                             .font(.caption2.weight(.bold))
@@ -1557,13 +1690,73 @@ struct AIPurchaseImportSheet: View {
         lines[idx].qtyText = NHFormat.qty(newQty)
         lines[idx].importPriceText = NHFormat.money(newImport)
         if suggestedSale > 0 { lines[idx].salePriceText = NHFormat.money(suggestedSale) }
-        let lowerU = line.unit.lowercased()
-        if lowerU.contains("thùng") || lowerU.contains("hộp") || lowerU.contains("lốc") || lowerU.contains("bịch") || lowerU.contains("bao") {
-            lines[idx].unit = "Cái"
+        if let inner = line.detectedInnerUnit, !inner.isEmpty {
+            lines[idx].unit = inner
+        } else {
+            let lowerU = line.unit.lowercased()
+            if lowerU.contains("thùng") || lowerU.contains("hộp") || lowerU.contains("lốc") || lowerU.contains("bịch") || lowerU.contains("bao") || lowerU.contains("cuộn") {
+                lines[idx].unit = "Cái"
+            }
         }
+        lines[idx].detectedInnerUnit = nil
         lines[idx].convText = ""
         Haptics.success()
         store.showToast("Đã quy đổi ×\(NHFormat.qty(factor))")
+    }
+
+    private func switchLineToCreateNew(idx: Int) {
+        guard lines.indices.contains(idx) else { return }
+        let prevOldSale = lines[idx].oldSalePrice
+        let prevSale = lines[idx].salePriceNum
+
+        lines[idx].matchedProductId = nil
+        lines[idx].matchedProductName = ""
+        lines[idx].createNew = true
+        lines[idx].createSameAttr = false
+        lines[idx].attrValue = ""
+        lines[idx].refProductId = nil
+        lines[idx].refProductName = ""
+        lines[idx].showAttrEditor = false
+        lines[idx].confidence = 0
+        lines[idx].memoryMatched = false
+        lines[idx].oldCostPrice = 0
+        lines[idx].oldSalePrice = 0
+
+        lines[idx].extraUnits.removeAll { $0.fromDb }
+        lines[idx].code = lines[idx].rawCode
+        refreshAutoExtraUnitSkus(forLineAt: idx)
+
+        let paperName = lines[idx].rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !paperName.isEmpty {
+            lines[idx].name = paperName
+        }
+
+        if prevOldSale > 0 && prevSale == prevOldSale {
+            let imp = lines[idx].importPriceNum
+            let suggested = imp > 0 ? max(1000, ((imp * 1.25) / 1000.0).rounded() * 1000.0) : 0
+            lines[idx].salePriceText = NHFormat.money(suggested)
+        }
+
+        let extracted = AIUnitSpecParser.extractUnitAndConv(name: lines[idx].name, fallbackUnit: lines[idx].rawUnit)
+        var toastParts: [String] = []
+        if let u = extracted.unit, !u.isEmpty {
+            lines[idx].unit = u
+            toastParts.append("ĐVT: \(u)")
+        }
+        if let f = extracted.factor, f > 1 {
+            lines[idx].convText = NHFormat.qty(f)
+            lines[idx].detectedInnerUnit = extracted.innerUnit
+            toastParts.append("Quy đổi: \(NHFormat.qty(f))")
+        } else {
+            lines[idx].convText = ""
+            lines[idx].detectedInnerUnit = nil
+        }
+
+        Haptics.light()
+        if !toastParts.isEmpty {
+            store.showToast(toastParts.joined(separator: " · "))
+        }
+        Task { await persistPendingDraft(silent: true) }
     }
 
     private func existingAllSkuCodes(excludingLine lineIdx: Int? = nil, excludingEu euIdx: Int? = nil) -> Set<String> {
@@ -1642,6 +1835,7 @@ struct AIPurchaseImportSheet: View {
     }
 
     private func refreshAutoExtraUnitSkus(forLineAt idx: Int) {
+        guard lines.indices.contains(idx), !lines[idx].extraUnits.isEmpty else { return }
         for euIdx in lines[idx].extraUnits.indices {
             if !lines[idx].extraUnits[euIdx].fromDb && lines[idx].extraUnits[euIdx].codeAuto {
                 lines[idx].extraUnits[euIdx].code = AIUnitSpecParser.buildAutoSku(
@@ -1814,6 +2008,18 @@ struct AIPurchaseImportSheet: View {
                     nameAuto: (eu.name ?? "").isEmpty
                 )
             }
+            let rawNameStr = it.raw_name ?? displayName
+            let rawCodeStr = it.raw_code ?? ""
+            let rawUnitStr = it.unit ?? ""
+            let extracted = AIUnitSpecParser.extractUnitAndConv(name: rawNameStr, fallbackUnit: rawUnitStr)
+            let cleanedFallback = AIUnitSpecParser.cleanFallbackUnit(rawUnitStr)
+            let resolvedUnit: String
+            if !isMatched {
+                resolvedUnit = extracted.unit ?? (cleanedFallback.isEmpty ? "Cái" : cleanedFallback)
+            } else {
+                resolvedUnit = rawUnitStr.isEmpty ? "Cái" : rawUnitStr
+            }
+            let initConvText = (extracted.factor ?? 0) > 1 ? NHFormat.qty(extracted.factor!) : ""
             return AIImportLineDraft(
                 matchedProductId: isMatched ? it.matched_product_id : nil,
                 matchedProductName: it.matched_db_name ?? it.matched_name ?? "",
@@ -1825,11 +2031,12 @@ struct AIPurchaseImportSheet: View {
                 attrValue: attrV,
                 refProductId: it.ref_product_id,
                 refProductName: it.ref_base_name ?? "",
-                rawName: it.raw_name ?? displayName,
+                rawName: rawNameStr,
                 name: displayName,
                 code: sku,
-                unit: (it.unit ?? "").isEmpty ? "Cái" : (it.unit ?? "Cái"),
+                unit: resolvedUnit,
                 qtyText: NHFormat.qty(it.qty ?? 1),
+                convText: initConvText,
                 importPriceText: NHFormat.money(imp),
                 salePriceText: NHFormat.money(sale),
                 oldCostPrice: it.old_cost_price ?? 0,
@@ -1838,7 +2045,10 @@ struct AIPurchaseImportSheet: View {
                 memoryMatched: it.memory_matched ?? false,
                 verified: it.verified ?? false,
                 note: it.note ?? "",
-                extraUnits: eus
+                extraUnits: eus,
+                rawCode: rawCodeStr,
+                rawUnit: rawUnitStr,
+                detectedInnerUnit: (extracted.factor ?? 0) > 1 ? extracted.innerUnit : nil
             )
         }
         let tot = lines.reduce(0) { $0 + $1.lineTotal }
