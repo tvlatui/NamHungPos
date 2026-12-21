@@ -1,0 +1,167 @@
+name: Build NamHungPOS iOS IPA (SideStore)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Ghi đè phiên bản (để trống sẽ tự lấy từ project.yml)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Set version numbers (single source of truth from project.yml)
+        id: ver
+        run: |
+          FILE_VER=$(grep 'MARKETING_VERSION:' project.yml | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          INPUT_VER="${{ github.event.inputs.version }}"
+          APP_VER="${INPUT_VER:-$FILE_VER}"
+          if [ -z "$APP_VER" ]; then APP_VER="1.7.1"; fi
+          BUILD_NUM="${{ github.run_number }}"
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '\n' ' ')
+          echo "app_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "commit_msg=${COMMIT_MSG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Version: v${APP_VER} (Build ${BUILD_NUM})"
+          sed -i '' "s/MARKETING_VERSION: .*/MARKETING_VERSION: \"${APP_VER}\"/" project.yml
+          sed -i '' "s/CURRENT_PROJECT_VERSION: .*/CURRENT_PROJECT_VERSION: \"${BUILD_NUM}\"/" project.yml
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build Unsigned Release App (iOS)
+        run: |
+          set -o pipefail
+          if ! xcodebuild \
+            -project NamHungPOS.xcodeproj \
+            -scheme NamHungPOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee xcodebuild.log; then
+            echo "=== XCODEBUILD ERRORS ==="
+            grep -E "error:|BUILD FAILED" xcodebuild.log | head -n 30 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit 1
+          fi
+
+      - name: Package NamHungPOS.ipa
+        id: pkg
+        run: |
+          mkdir -p dist/Payload
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: .app bundle not found!"
+            exit 1
+          fi
+          cp -R "$APP_PATH" dist/Payload/
+          cd dist
+          zip -qry NamHungPOS.ipa Payload
+          IPA_SIZE=$(stat -f%z NamHungPOS.ipa)
+          echo "ipa_size=${IPA_SIZE}" >> "$GITHUB_OUTPUT"
+          ls -lh NamHungPOS.ipa
+
+      - name: Generate SideStore source.json
+        env:
+          APP_VER: ${{ steps.ver.outputs.app_ver }}
+          BUILD_NUM: ${{ steps.ver.outputs.build_num }}
+          IPA_SIZE: ${{ steps.pkg.outputs.ipa_size }}
+          COMMIT_MSG: ${{ steps.ver.outputs.commit_msg }}
+        run: |
+          python3 - <<'PY'
+          import json, os, datetime
+          app_ver = os.environ["APP_VER"]
+          build_num = os.environ["BUILD_NUM"]
+          ipa_size = int(os.environ["IPA_SIZE"])
+          commit_msg = os.environ.get("COMMIT_MSG", "").strip()
+          iso_date = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+          desc = f"Phiên bản v{app_ver} (Build {build_num})"
+          if commit_msg:
+              desc += f": {commit_msg}"
+          data = {
+              "name": "Nam Hùng POS",
+              "identifier": "site.namhung.pos.source",
+              "subtitle": "Ứng dụng quản lý & bán hàng nội bộ Cửa Hàng Nam Hùng",
+              "description": "Nguồn cài đặt & cập nhật tự động CH Nam Hùng (SwiftUI Native) qua SideStore.",
+              "iconURL": "https://pos.namhung.site/namhung-logo.png",
+              "tintColor": "#C2410C",
+              "apps": [
+                  {
+                      "name": "CH Nam Hùng",
+                      "bundleIdentifier": "site.namhung.pos",
+                      "developerName": "Cửa Hàng Nam Hùng",
+                      "subtitle": "Bán hàng POS, Kho, Khách hàng & Công nợ",
+                      "localizedDescription": "App iOS Native SwiftUI cho Cửa Hàng Nam Hùng: Bán hàng POS, Nhập hàng AI, Quản lý 7.500+ hàng hóa offline cực mượt, In tem LAN TCP 9100, Khách hàng & Công nợ.",
+                      "iconURL": "https://pos.namhung.site/namhung-logo.png",
+                      "tintColor": "#C2410C",
+                      "versions": [
+                          {
+                              "version": app_ver,
+                              "buildVersion": str(build_num),
+                              "date": iso_date,
+                              "localizedDescription": desc,
+                              "downloadURL": f"https://pos.namhung.site/api/ios-app/NamHungPOS.ipa?v={app_ver}-{build_num}",
+                              "size": ipa_size,
+                              "minOSVersion": "16.0"
+                          }
+                      ],
+                      "appPermissions": {
+                          "entitlements": [],
+                          "privacy": {
+                              "NSCameraUsageDescription": "Quét mã vạch sản phẩm và chụp ảnh hàng hóa / toa nhập hàng.",
+                              "NSPhotoLibraryUsageDescription": "Chọn ảnh sản phẩm và ảnh toa hàng để nhập AI.",
+                              "NSLocalNetworkUsageDescription": "Kết nối máy chủ Nam Hùng POS và máy in tem trong mạng LAN nội bộ."
+                          }
+                      }
+                  }
+              ],
+              "news": []
+          }
+          with open("dist/source.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+          print(json.dumps(data, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NamHungPOS-iOS-v${{ steps.ver.outputs.app_ver }}-b${{ steps.ver.outputs.build_num }}
+          path: |
+            dist/NamHungPOS.ipa
+            dist/source.json
+
+      - name: Publish GitHub Release (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "CH Nam Hùng iOS v${{ steps.ver.outputs.app_ver }} (Build ${{ steps.ver.outputs.build_num }})"
+          body: |
+            **Phiên bản:** `v${{ steps.ver.outputs.app_ver }}` (Build `${{ steps.ver.outputs.build_num }}`)
+            **Nội dung:** ${{ steps.ver.outputs.commit_msg }}
+
+            - Mở **Cài đặt hệ thống → Cập nhật ứng dụng (SideStore)** ngay trong app CH Nam Hùng để cập nhật 1 chạm.
+            - Hoặc thêm nguồn tự động trong SideStore: `https://pos.namhung.site/api/ios-app/source.json`
+            - Hoặc tải trực tiếp file `NamHungPOS.ipa` bên dưới.
+          files: |
+            dist/NamHungPOS.ipa
+            dist/source.json
+          make_latest: true
