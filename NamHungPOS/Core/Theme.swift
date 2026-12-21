@@ -134,6 +134,10 @@ enum NHThemeId: String, CaseIterable, Identifiable {
         self == .dark ? Color(hex: 0xFBBF24) : Color(hex: 0xD97706)
     }
 
+    var info: Color {
+        self == .dark ? Color(hex: 0x38BDF8) : Color(hex: 0x0284C7)
+    }
+
     var secondaryFill: Color {
         switch self {
         case .classic: return Color(hex: 0x002F87)
