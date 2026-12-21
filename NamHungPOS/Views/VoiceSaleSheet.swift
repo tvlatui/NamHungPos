@@ -381,8 +381,8 @@ struct VoiceSaleSheet: View {
         defer { isParsing = false }
         do {
             let body: [String: Any] = ["text": clean]
-            let data = try JSONSerialization.data(withJSONObject: body)
-            let res: VoiceSaleParseResponse = try await APIClient.shared.request("/api/voice-sale/parse", method: "POST", rawBody: data)
+            let data = try await APIClient.shared.requestRaw("/api/voice-sale/parse", method: "POST", body: body)
+            let res = try JSONDecoder().decode(VoiceSaleParseResponse.self, from: data)
             items = res.items ?? []
         } catch {
             store.showToast(error.localizedDescription, isError: true)
@@ -391,9 +391,7 @@ struct VoiceSaleSheet: View {
 
     private func learnAlias(phrase: String, productId: Int, unit: String) async {
         let body: [String: Any] = ["phrase": phrase, "product_id": productId, "unit": unit]
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
-        struct OkRes: Codable { let ok: Bool? }
-        _ = try? await APIClient.shared.request("/api/voice-sale/learn", method: "POST", rawBody: data) as OkRes
+        _ = try? await APIClient.shared.requestRaw("/api/voice-sale/learn", method: "POST", body: body)
         store.showToast("Đã ghi nhớ \"\(phrase)\"")
     }
 
@@ -430,8 +428,8 @@ struct VoiceSaleSheet: View {
             "items": itemsPayload
         ]
         do {
-            let data = try JSONSerialization.data(withJSONObject: body)
-            let res: VoiceSaleParkResponse = try await APIClient.shared.request("/api/voice-sale/park-to-pos", method: "POST", rawBody: data)
+            let data = try await APIClient.shared.requestRaw("/api/voice-sale/park-to-pos", method: "POST", body: body)
+            let res = try JSONDecoder().decode(VoiceSaleParkResponse.self, from: data)
             Haptics.success()
             store.showToast("Đã treo tab \(res.tab_name ?? "Giọng nói") lên POS")
             dismiss()

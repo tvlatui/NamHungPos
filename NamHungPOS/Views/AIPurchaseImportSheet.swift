@@ -340,7 +340,7 @@ struct AIPurchaseImportSheet: View {
                         lines[idx].name = prod.displayName
                         lines[idx].code = prod.code
                         lines[idx].unit = prod.unitDisplay
-                        lines[idx].oldCostPrice = prod.cost_price
+                        lines[idx].oldCostPrice = prod.cost_price ?? 0
                         lines[idx].oldSalePrice = prod.sale_price
                         lines[idx].confidence = 100
                         lines[idx].memoryMatched = false
