@@ -853,10 +853,12 @@ struct AIPurchaseImportSheet: View {
                         }
                     }
 
-                    // Editable Lines
-                    ForEach(Array(lines.indices), id: \.self) { idx in
-                        if shouldShowLine(lines[idx]) {
-                            aiLineCardView(idx: idx, t: t)
+                    // Editable Lines (LazyVStack prevents lag on 25-40+ item invoices)
+                    LazyVStack(spacing: 10) {
+                        ForEach(lines.filter { shouldShowLine($0) }) { line in
+                            if let idx = lines.firstIndex(where: { $0.id == line.id }) {
+                                aiLineCardView(idx: idx, t: t)
+                            }
                         }
                     }
 
@@ -1106,8 +1108,11 @@ struct AIPurchaseImportSheet: View {
         return VStack(alignment: .leading, spacing: 6) {
             // Main Line Card
             VStack(alignment: .leading, spacing: 8) {
-                // Header action bar
-                HStack(spacing: 8) {
+                // Header Row 1: Select + Row# + Clear Status Buttons (Tìm / Tạo mới) + Verify + Delete
+                let isMatchedActive = !line.createNew && !line.createSameAttr && line.matchedProductId != nil
+                let isNewActive = !isMatchedActive
+
+                HStack(spacing: 6) {
                     Button {
                         if isChecked { selectedLineIds.remove(line.id) }
                         else { selectedLineIds.insert(line.id) }
@@ -1122,50 +1127,39 @@ struct AIPurchaseImportSheet: View {
                     Text("\(idx + 1)")
                         .font(.caption2.weight(.bold))
                         .foregroundColor(t.muted)
-                        .frame(minWidth: 16)
+                        .frame(minWidth: 15)
 
-                    // Compact link actions (web-style clean text links)
                     Button {
                         matchingLineId = line.id
                     } label: {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(t.accent)
-                            .frame(width: 28, height: 28)
-                            .background(t.surface2)
+                        Text(isMatchedActive ? "Tìm kho" : "Tìm")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(isMatchedActive ? .white : t.ink)
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
+                            .background(isMatchedActive ? t.success : t.surface2)
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
 
                     Button {
-                        lines[idx].createSameAttr.toggle()
-                        if lines[idx].createSameAttr {
-                            lines[idx].showAttrEditor = true
-                            lines[idx].matchedProductId = nil
-                            lines[idx].createNew = true
-                            if lines[idx].attrName.isEmpty { lines[idx].attrName = "LOẠI" }
-                        }
+                        lines[idx].matchedProductId = nil
+                        lines[idx].createNew = true
+                        lines[idx].createSameAttr = false
+                        lines[idx].attrValue = ""
+                        lines[idx].refProductId = nil
+                        lines[idx].refProductName = ""
+                        lines[idx].showAttrEditor = false
+                        lines[idx].confidence = 0
+                        lines[idx].memoryMatched = false
                         Haptics.light()
                     } label: {
-                        Text("Thuộc tính")
+                        Text("Tạo mới")
                             .font(.caption2.weight(.bold))
-                            .foregroundColor(line.createSameAttr ? .white : t.accent)
-                            .padding(.horizontal, 8)
+                            .foregroundColor(isNewActive ? .white : t.ink)
+                            .padding(.horizontal, 9)
                             .frame(height: 26)
-                            .background(line.createSameAttr ? t.accent : t.accentSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        addExtraUnit(toLineAt: idx)
-                    } label: {
-                        Text("+ ĐVT")
-                            .font(.caption2.weight(.bold))
-                            .foregroundColor(t.accent)
-                            .padding(.horizontal, 8)
-                            .frame(height: 26)
-                            .background(t.surface2)
+                            .background(isNewActive ? t.accent : t.surface2)
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
@@ -1193,6 +1187,44 @@ struct AIPurchaseImportSheet: View {
                             .foregroundColor(t.danger)
                     }
                     .buttonStyle(.plain)
+                }
+
+                // Header Row 2: Quick toggles (Thuộc tính / + ĐVT)
+                HStack(spacing: 6) {
+                    Button {
+                        lines[idx].createSameAttr.toggle()
+                        if lines[idx].createSameAttr {
+                            lines[idx].showAttrEditor = true
+                            lines[idx].matchedProductId = nil
+                            lines[idx].createNew = true
+                            if lines[idx].attrName.isEmpty { lines[idx].attrName = "LOẠI" }
+                        }
+                        Haptics.light()
+                    } label: {
+                        Text("Thuộc tính")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(line.createSameAttr ? .white : t.accent)
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .background(line.createSameAttr ? t.accent : t.accentSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        addExtraUnit(toLineAt: idx)
+                    } label: {
+                        Text("+ ĐVT khác")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(t.accent)
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
                 }
 
                 // Unified Name Cell: % pill + editable name + ALWAYS visible "Trên toa" raw name!
