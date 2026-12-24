@@ -102,8 +102,8 @@ jobs:
               "identifier": "site.namhung.pos.source",
               "subtitle": "Ứng dụng quản lý & bán hàng nội bộ Cửa Hàng Nam Hùng",
               "description": "Nguồn cài đặt & cập nhật tự động CH Nam Hùng (SwiftUI Native) qua SideStore.",
-              "iconURL": "https://pos.namhung.site/namhung-logo.png",
-              "tintColor": "#C2410C",
+              "iconURL": "https://pos.namhung.site/icon-512.png",
+              "tintColor": "#D97706",
               "apps": [
                   {
                       "name": "CH Nam Hùng",
@@ -111,8 +111,8 @@ jobs:
                       "developerName": "Cửa Hàng Nam Hùng",
                       "subtitle": "Bán hàng POS, Kho, Khách hàng & Công nợ",
                       "localizedDescription": "App iOS Native SwiftUI cho Cửa Hàng Nam Hùng: Bán hàng POS, Nhập hàng AI, Quản lý 7.500+ hàng hóa offline cực mượt, In tem LAN TCP 9100, Khách hàng & Công nợ.",
-                      "iconURL": "https://pos.namhung.site/namhung-logo.png",
-                      "tintColor": "#C2410C",
+                      "iconURL": "https://pos.namhung.site/icon-512.png",
+                      "tintColor": "#D97706",
                       "versions": [
                           {
                               "version": app_ver,
