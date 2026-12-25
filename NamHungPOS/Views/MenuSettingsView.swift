@@ -21,6 +21,7 @@ struct MenuSettingsView: View {
     @State private var showNativeReturnSheet = false
     @State private var showNativeStockTakes = false
     @State private var showNativePurchaseOrders = false
+    @State private var showNativeZaloCare = false
 
     @State private var showPinPrompt = false
     @State private var pinInput = ""
@@ -118,6 +119,9 @@ struct MenuSettingsView: View {
             .sheet(isPresented: $showNativePurchaseOrders) {
                 PurchaseOrdersView()
             }
+            .sheet(isPresented: $showNativeZaloCare) {
+                ZaloCareView()
+            }
             .sheet(isPresented: $showShareFileSheet) {
                 if let fileUrl = sharedFileURL {
                     ShareFileSheet(fileURL: fileUrl)
@@ -172,6 +176,33 @@ struct MenuSettingsView: View {
                 .background(t.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 13))
                 .overlay(RoundedRectangle(cornerRadius: 13).stroke(t.line, lineWidth: 1))
+
+                // CSKH Zalo Control Panel Entry
+                Button {
+                    Haptics.light()
+                    showNativeZaloCare = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "bubble.left.and.bubble.right.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(t.info)
+                            .frame(width: 38, height: 38)
+                            .background(t.info.opacity(0.13))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        Text("CSKH Zalo")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(t.ink)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(t.muted)
+                    }
+                    .padding(11)
+                    .background(t.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .overlay(RoundedRectangle(cornerRadius: 13).stroke(t.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
 
                 menuSection("Bán hàng & AI", t: t, items: [
                     ("Nhập hàng AI", "sparkles.rectangle.stack.fill", t.accent, "__native_ai_import__"),

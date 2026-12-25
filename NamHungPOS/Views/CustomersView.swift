@@ -180,6 +180,8 @@ private struct CustomerDetailSheet: View {
     @State private var openedReturn: ReturnInvoice? = nil
     @State private var openedPaymentReceipt: CompletedDebtReceipt? = nil
     @State private var loadingDocId: String? = nil
+    @State private var zaloStatus: ZaloCustomerCareStatus? = nil
+    @State private var isUpdatingZalo: Bool = false
 
     private var latest: Customer {
         store.customers.first(where: { $0.id == customer.id }) ?? customer
@@ -306,6 +308,67 @@ private struct CustomerDetailSheet: View {
                                     .buttonStyle(NHActionButtonStyle(role: .danger, theme: t, compact: true, fullWidth: true))
                                 }
                             }
+
+                            // Row 4: Zalo CSKH
+                            if let zs = zaloStatus {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "bubble.left.and.bubble.right.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(zs.inCare == true ? t.info : t.muted)
+                                    if zs.inCare == true {
+                                        Text("Zalo: \(zs.target ?? c.phone ?? c.name)")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundColor(t.ink)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if !store.isStaffMode {
+                                            Button {
+                                                Task { await sendLatestInvoiceZalo(c, target: zs.target ?? c.phone ?? c.name) }
+                                            } label: {
+                                                if isUpdatingZalo {
+                                                    ProgressView().scaleEffect(0.75)
+                                                } else {
+                                                    Text("Gửi HĐ")
+                                                }
+                                            }
+                                            .font(.caption.weight(.bold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 6)
+                                            .background(t.info)
+                                            .clipShape(Capsule())
+                                            .disabled(isUpdatingZalo)
+                                        }
+                                    } else {
+                                        Text("Zalo CSKH")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(t.muted)
+                                        Spacer()
+                                        if !store.isStaffMode {
+                                            Button {
+                                                Task { await enableZaloCare(c) }
+                                            } label: {
+                                                if isUpdatingZalo {
+                                                    ProgressView().scaleEffect(0.75)
+                                                } else {
+                                                    Text("Bật CSKH")
+                                                }
+                                            }
+                                            .font(.caption.weight(.bold))
+                                            .foregroundColor(t.info)
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 6)
+                                            .background(t.info.opacity(0.12))
+                                            .clipShape(Capsule())
+                                            .disabled(isUpdatingZalo)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(t.surface2)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                            }
                         }
                         .padding(.top, 4)
                     }
@@ -421,7 +484,10 @@ private struct CustomerDetailSheet: View {
                     Button("Đóng") { dismiss() }
                 }
             }
-            .task { await loadHistory() }
+            .task {
+                await loadHistory()
+                await loadZaloStatus()
+            }
             .sheet(isPresented: $showPayDebt) {
                 PayDebtSheet(customer: c) {
                     Task { await loadHistory() }
@@ -482,6 +548,92 @@ private struct CustomerDetailSheet: View {
             history = res.history ?? []
             historyInvoices = res.invoices ?? []
             historyReturns = res.returns ?? []
+        }
+    }
+
+    private func loadZaloStatus() async {
+        let c = latest
+        var comps = URLComponents()
+        comps.queryItems = [
+            URLQueryItem(name: "customer_id", value: String(c.id)),
+            URLQueryItem(name: "phone", value: c.phone ?? ""),
+            URLQueryItem(name: "name", value: c.name)
+        ]
+        let qs = comps.percentEncodedQuery ?? "customer_id=\(c.id)"
+        if let res: ZaloCustomerCareStatus = try? await APIClient.shared.request("/api/zalo-hub/customer-status?\(qs)") {
+            zaloStatus = res
+        }
+    }
+
+    private func sendLatestInvoiceZalo(_ c: Customer, target: String) async {
+        let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTarget.isEmpty else {
+            store.showToast("Chưa có tên Zalo", isError: true)
+            return
+        }
+        isUpdatingZalo = true
+        defer { isUpdatingZalo = false }
+        do {
+            _ = try await APIClient.shared.requestRaw(
+                "/api/zalo-hub/proxy/api/test/customer-invoice",
+                method: "POST",
+                body: ["customer_id": c.id, "target": cleanTarget]
+            )
+            store.showToast("Đã xếp hàng gửi HĐ")
+        } catch {
+            store.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func enableZaloCare(_ c: Customer) async {
+        isUpdatingZalo = true
+        defer { isUpdatingZalo = false }
+        do {
+            let state: ZaloStateResponse = try await APIClient.shared.request("/api/zalo-hub/proxy/api/state")
+            var list = state.config?.customerZaloMap ?? []
+            let phone = (c.phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let target = phone.isEmpty ? c.name : phone
+            if let idx = list.firstIndex(where: { $0.customer_id == c.id }) {
+                list[idx].enabled = true
+                list[idx].auto_send = true
+            } else {
+                list.insert(
+                    ZaloCareCustomer(
+                        customer_id: c.id,
+                        customer_code: c.code,
+                        customer_name: c.name,
+                        phone: phone,
+                        debt: c.debt,
+                        zalo_target: target,
+                        zalo_name: target,
+                        enabled: true,
+                        auto_send: true
+                    ),
+                    at: 0
+                )
+            }
+            let payload: [[String: Any]] = list.map { item in
+                [
+                    "customer_id": item.customer_id ?? 0,
+                    "customer_code": item.customer_code ?? "",
+                    "customer_name": item.customer_name ?? "",
+                    "phone": item.phone ?? "",
+                    "debt": item.debt ?? 0,
+                    "zalo_target": item.zalo_target ?? item.resolvedTarget,
+                    "zalo_name": item.zalo_name ?? item.resolvedTarget,
+                    "enabled": item.isActive,
+                    "auto_send": item.isActive
+                ]
+            }
+            _ = try await APIClient.shared.requestRaw(
+                "/api/zalo-hub/proxy/api/config",
+                method: "POST",
+                body: ["customerZaloMap": payload]
+            )
+            await loadZaloStatus()
+            store.showToast("Đã bật CSKH Zalo")
+        } catch {
+            store.showToast(error.localizedDescription, isError: true)
         }
     }
 
