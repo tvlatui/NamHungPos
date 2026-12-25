@@ -291,6 +291,7 @@ struct ReceiptPreviewSheet: View {
     let returnInvoice: ReturnInvoice?
     var customHTML: String? = nil
     var isDraft: Bool = false
+    var zaloContext: ZaloReceiptContext? = nil
     var onClose: (() -> Void)? = nil
 
     @EnvironmentObject private var store: AppStore
@@ -301,7 +302,47 @@ struct ReceiptPreviewSheet: View {
     @State private var activeTemplate: String = "A"
     @State private var qrMemoText: String = ""
     @State private var isCapturingPNG = false
+    @State private var isSendingZalo = false
     @State private var sharedBundle: ShareImagesBundle?
+
+    private var resolvedZaloContext: ZaloReceiptContext? {
+        if let explicit = zaloContext { return explicit }
+        if let inv = invoice, !isDraft {
+            return ZaloReceiptContext(
+                source: "pos_invoice_btn",
+                customerId: inv.customer_id,
+                customerPhone: inv.customer_phone,
+                customerName: inv.customer_name,
+                fallbackText: "Hóa đơn \(inv.code) — \(inv.customer_name ?? "Khách lẻ") — Tổng \(NHFormat.moneyVND(inv.total_payable))",
+                meta: [
+                    "invoice_id": inv.id,
+                    "invoice_code": inv.code,
+                    "customer_name": inv.customer_name ?? "",
+                    "total_payable": inv.total_payable,
+                    "new_debt": inv.new_debt ?? 0
+                ]
+            )
+        }
+        if let ret = returnInvoice {
+            return ZaloReceiptContext(
+                source: "pos_return_btn",
+                customerId: ret.customer_id,
+                customerPhone: ret.customer_phone,
+                customerName: ret.customer_name,
+                fallbackText: "\(ret.doc_type ?? "Trả hàng") \(ret.displayCode) — \(ret.customer_name ?? "Khách lẻ") — Tổng trả \(NHFormat.moneyVND(ret.total_return ?? 0))",
+                meta: [
+                    "return_id": ret.id,
+                    "return_code": ret.displayCode,
+                    "doc_type": ret.doc_type ?? "Trả hàng",
+                    "customer_name": ret.customer_name ?? "",
+                    "total_return": ret.total_return ?? 0,
+                    "total_buy_more": ret.total_buy_more ?? 0,
+                    "new_debt": ret.new_debt ?? 0
+                ]
+            )
+        }
+        return nil
+    }
 
     private var renderedHTML: String {
         if let custom = customHTML, !custom.isEmpty {
@@ -379,26 +420,40 @@ struct ReceiptPreviewSheet: View {
 
                 VStack(spacing: 8) {
                     Divider().overlay(t.line)
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        if let zCtx = resolvedZaloContext, store.zaloQuickSendEnabled {
+                            Button {
+                                Task { await sendViaZalo(zCtx) }
+                            } label: {
+                                if isSendingZalo {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Text("Gửi Zalo")
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, fullWidth: true))
+                            .disabled(isSendingZalo || isCapturingPNG)
+                        }
+
                         Button {
                             Task { await shareAsPNG() }
                         } label: {
                             if isCapturingPNG {
-                                HStack(spacing: 6) {
-                                    ProgressView().tint(.white)
-                                    Text("Đang xuất ảnh...")
-                                }
+                                ProgressView().tint(t.ink)
                             } else {
-                                Label("Chia sẻ ảnh", systemImage: "square.and.arrow.up")
+                                Text("Chia sẻ ảnh")
+                                    .lineLimit(1)
                             }
                         }
-                        .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, fullWidth: true))
-                        .disabled(isCapturingPNG)
+                        .buttonStyle(NHActionButtonStyle(role: .outline, theme: t, fullWidth: true))
+                        .disabled(isCapturingPNG || isSendingZalo)
 
                         Button {
                             webCtrl.printAirPrint(jobName: jobName)
                         } label: {
-                            Label("In phiếu", systemImage: "printer.fill")
+                            Text("In phiếu")
+                                .lineLimit(1)
                         }
                         .buttonStyle(NHActionButtonStyle(role: .primary, theme: t, fullWidth: true))
                     }
@@ -433,6 +488,13 @@ struct ReceiptPreviewSheet: View {
                 ShareImagesSheet(images: bundle.images)
             }
         }
+    }
+
+    private func sendViaZalo(_ ctx: ZaloReceiptContext) async {
+        isSendingZalo = true
+        defer { isSendingZalo = false }
+        let img = await webCtrl.captureCrispPNG(html: renderedHTML, isK80: isK80Layout)
+        _ = await store.sendReceiptImageToZalo(context: ctx, image: img)
     }
 
     private func shareAsPNG() async {

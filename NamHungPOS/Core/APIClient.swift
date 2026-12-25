@@ -330,6 +330,31 @@ final class APIClient {
         return try await session.download(from: url)
     }
 
+    /// Fetches binary content (such as Zalo queue preview PNGs) through the private-LAN TLS delegate + auto-failover.
+    func requestBinary(_ path: String) async throws -> Data {
+        var req = try buildRequest(path: path, method: "GET")
+        req.setValue("*/*", forHTTPHeaderField: "Accept")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch let firstErr {
+            if canSafelyRetryOnFailover(method: "GET", error: firstErr),
+               let switched = await probeAndSwitchBestServer(),
+               var retryReq = try? buildRequest(path: path, method: "GET", overrideBase: switched) {
+                retryReq.setValue("*/*", forHTTPHeaderField: "Accept")
+                (data, response) = try await session.data(for: retryReq)
+            } else {
+                throw APIError.networkError(firstErr.localizedDescription)
+            }
+        }
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw APIError.serverError("Không tải được dữ liệu (HTTP \(code))")
+        }
+        return data
+    }
+
     private func sessionForPath(_ path: String) -> URLSession {
         let p = path.hasPrefix("/") ? path : "/\(path)"
         if p.hasPrefix("/api/ai/") || p.hasPrefix("/api/pos-ghitay/ocr") {

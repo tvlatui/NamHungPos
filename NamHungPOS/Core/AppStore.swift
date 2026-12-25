@@ -1,11 +1,21 @@
 import Foundation
 import SwiftUI
+import UIKit
 import Network
 
 struct ToastMessage: Identifiable, Equatable {
     let id = UUID()
     let text: String
     let isError: Bool
+}
+
+struct ZaloReceiptContext {
+    let source: String
+    let customerId: Int?
+    let customerPhone: String?
+    let customerName: String?
+    let fallbackText: String
+    let meta: [String: Any]
 }
 
 @MainActor
@@ -22,6 +32,9 @@ final class AppStore: ObservableObject {
     @Published var settings: StoreSettings = .empty
     @Published var notifications: [NotificationItem] = []
     @Published var aiPendingCount: Int = 0
+    @Published var zaloBrowserStatus: String = ""
+    @Published var zaloPendingCount: Int = 0
+    @Published var zaloQuickSendEnabled: Bool = true
     @Published var latestIosRelease: IOSAppLatestResponse? = nil
     @Published var isCheckingAppUpdate: Bool = false
     @Published var selectedPrintTemplate: String = UserDefaults.standard.string(forKey: "nh_ios_print_tpl") ?? "A" {
@@ -67,6 +80,8 @@ final class AppStore: ObservableObject {
     private var remotePosBarcodeMode: Bool = false
     private var posDraftPushTask: Task<Void, Never>?
     private var posDraftSseTask: Task<Void, Never>?
+    private var notifSseTask: Task<Void, Never>?
+    private var seenZaloResultIds: Set<String> = []
     private var isApplyingRemoteDrafts: Bool = false
 
     var activePosTabIndex: Int {
@@ -103,6 +118,7 @@ final class AppStore: ObservableObject {
                     let label = newURL.contains("100.113.") ? "Tailscale" : (newURL.contains("192.168.") || newURL.contains("pos.namhung") ? "LAN" : newURL)
                     self.showToast("Đã tự chuyển kết nối sang \(label)")
                     self.restartPosDraftSSE()
+                    self.restartNotifSSE()
                 }
             }
         }
@@ -138,6 +154,7 @@ final class AppStore: ObservableObject {
         posDraftRev = 0
         posDraftHydratedOnce = false
         restartPosDraftSSE()
+        restartNotifSSE()
     }
 
     func switchToStaffMode() {
@@ -295,6 +312,7 @@ final class AppStore: ObservableObject {
             async let nTask: [NotificationItem]? = fetchNotificationsSafe()
             async let draftsTask: Void = fetchPosDraftsFromServer(force: !posDraftHydratedOnce)
             async let savedDraftsTask: Void = fetchSavedDraftsFromServer()
+            async let zaloTask: Void = refreshZaloSummary()
 
             if let loadedP = await pTask {
                 let built = await Self.buildProductIndicesAsync(products: loadedP)
@@ -339,12 +357,15 @@ final class AppStore: ObservableObject {
                 notifications = loadedN
             }
 
-            _ = await (draftsTask, savedDraftsTask)
+            _ = await (draftsTask, savedDraftsTask, zaloTask)
             lastMutSeq = ver.mut_seq ?? lastMutSeq
             saveSyncVersionsToDefaults()
 
             if posDraftSseTask == nil {
                 startPosDraftSSE()
+            }
+            if notifSseTask == nil {
+                startNotifSSE()
             }
             let df = DateFormatter()
             df.dateFormat = "HH:mm:ss"
@@ -1494,6 +1515,106 @@ final class AppStore: ObservableObject {
         posDraftSseTask?.cancel()
         posDraftSseTask = nil
         startPosDraftSSE()
+    }
+
+    func restartNotifSSE() {
+        notifSseTask?.cancel()
+        notifSseTask = nil
+        startNotifSSE()
+    }
+
+    private func startNotifSSE() {
+        notifSseTask?.cancel()
+        notifSseTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                guard let (session, req) = APIClient.shared.makeSSERequest("/api/notifications/stream") else {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    continue
+                }
+                do {
+                    let (bytes, resp) = try await session.bytes(for: req)
+                    if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        continue
+                    }
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        guard line.hasPrefix("data:") else { continue }
+                        let payloadStr = line.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard let rawData = payloadStr.data(using: .utf8),
+                              let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
+                            continue
+                        }
+                        if (obj["type"] as? String) == "zalo_send_result" {
+                            let qid = (obj["queue_id"] as? String) ?? ""
+                            if !qid.isEmpty {
+                                if self.seenZaloResultIds.contains(qid) { continue }
+                                self.seenZaloResultIds.insert(qid)
+                                if self.seenZaloResultIds.count > 100 {
+                                    self.seenZaloResultIds.removeAll()
+                                }
+                            }
+                            let isOk = (obj["ok"] as? Bool) ?? true
+                            let msg = ((obj["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            self.showToast(msg.isEmpty ? (isOk ? "Đã gửi Zalo thành công" : "Gửi Zalo thất bại") : msg, isError: !isOk)
+                            Task { await self.refreshZaloSummary() }
+                        }
+                    }
+                } catch {
+                    // Connection dropped or app backgrounded — retry cleanly
+                }
+                if !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                }
+            }
+        }
+    }
+
+    func refreshZaloSummary() async {
+        if let state: ZaloStateResponse = try? await APIClient.shared.request("/api/zalo-hub/proxy/api/state") {
+            zaloBrowserStatus = state.browser?.status ?? ""
+            let q = state.queue ?? []
+            zaloPendingCount = q.filter { $0.status == "pending_approval" || $0.status == "failed" }.count
+            zaloQuickSendEnabled = state.config?.features?["posQuickSendButton"] ?? false
+        }
+    }
+
+    @discardableResult
+    func sendReceiptImageToZalo(context: ZaloReceiptContext, image: UIImage?) async -> Bool {
+        var imageDataUrl = ""
+        if let img = image, let png = img.pngData() {
+            imageDataUrl = "data:image/png;base64,\(png.base64EncodedString())"
+        }
+        var body: [String: Any] = [
+            "source": context.source,
+            "customer_phone": context.customerPhone ?? "",
+            "imageDataUrl": imageDataUrl,
+            "text": imageDataUrl.isEmpty ? context.fallbackText : "",
+            "meta": context.meta
+        ]
+        if let cid = context.customerId, cid > 0 {
+            body["customer_id"] = cid
+        }
+        do {
+            let data = try await APIClient.shared.requestRaw("/api/zalo-hub/quick-send", method: "POST", body: body)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let ok = obj["ok"] as? Bool, !ok {
+                    let err = (obj["error"] as? String) ?? "Không gửi được sang Zalo Hub"
+                    showToast(err, isError: true)
+                    return false
+                }
+                let target = ((obj["target"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                showToast(target.isEmpty ? "Đã xếp hàng gửi Zalo" : "Đã gửi Zalo → \(target)")
+                Task { await self.refreshZaloSummary() }
+                return true
+            }
+            showToast("Đã gửi sang Zalo Hub")
+            return true
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            return false
+        }
     }
 
     private func startPosDraftSSE() {

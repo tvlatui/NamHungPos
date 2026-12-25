@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Zalo Hub API Models
 
@@ -42,6 +43,7 @@ struct ZaloRules: Codable {
     var tingtingTargetChat: String?
     var tingtingCutoffTime: String?
     var tingtingSendZeroReport: Bool?
+    var tingtingToken: String?
     var importTargetChat: String?
     var importOnlyWhenPriceChanged: Bool?
     var lowStockTargetChat: String?
@@ -210,8 +212,11 @@ struct ZaloCareView: View {
     @State private var scannedConvs: [String] = []
     @State private var taskReplyDrafts: [String: String] = [:]
 
-    // Customer search
+    // Customer search & filters
     @State private var posCustSearch: String = ""
+    @State private var careSearch: String = ""
+    @State private var careFilter: String = "all" // all | active | inactive | missing
+    @State private var queueFilter: String = "all" // all | action | sent
 
     // Editable templates & rules drafts
     @State private var msgInvoice: String = ""
@@ -223,6 +228,7 @@ struct ZaloCareView: View {
     @State private var dailyReportTime: String = "20:00"
     @State private var tingtingTargetChat: String = ""
     @State private var tingtingCutoffTime: String = "18:00"
+    @State private var tingtingToken: String = ""
     @State private var importTargetChat: String = ""
     @State private var lowStockTargetChat: String = ""
     @State private var lowStockThresholdText: String = "5"
@@ -243,6 +249,18 @@ struct ZaloCareView: View {
 
     private var pendingQueueCount: Int {
         queue.filter { $0.status == "pending_approval" || $0.status == "failed" }.count
+    }
+
+    private var sentQueueCount: Int {
+        queue.filter { $0.status == "sent" }.count
+    }
+
+    private var activeCareCount: Int {
+        careList.filter(\.isActive).count
+    }
+
+    private var missingTargetCareCount: Int {
+        careList.filter { $0.resolvedTarget.isEmpty }.count
     }
 
     private var isLoggedIn: Bool {
@@ -331,6 +349,14 @@ struct ZaloCareView: View {
             .task {
                 await loadAll(silent: false)
             }
+            .task(id: tab) {
+                guard tab == 3 else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    if Task.isCancelled { break }
+                    await loadAll(silent: true)
+                }
+            }
             .sheet(isPresented: $showZaloWebSheet) {
                 WebSheetView(destination: WebRouteDestination(title: "Zalo Web", path: "https://zalo.namhung.site"))
             }
@@ -376,6 +402,38 @@ struct ZaloCareView: View {
                     .monospacedDigit()
             }
 
+            HStack(spacing: 8) {
+                kpiPill(
+                    title: "Đang bật",
+                    value: "\(activeCareCount)/\(careList.count)",
+                    color: t.info,
+                    t: t
+                ) {
+                    tab = 0
+                    careFilter = "active"
+                }
+                kpiPill(
+                    title: "Cần xử lý",
+                    value: "\(pendingQueueCount)",
+                    color: pendingQueueCount > 0 ? t.danger : t.muted,
+                    t: t
+                ) {
+                    tab = 3
+                    logSubTab = 0
+                    queueFilter = "action"
+                }
+                kpiPill(
+                    title: "Đã gửi",
+                    value: "\(sentQueueCount)",
+                    color: t.success,
+                    t: t
+                ) {
+                    tab = 3
+                    logSubTab = 0
+                    queueFilter = "sent"
+                }
+            }
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
                     toolbarChip("Kiểm tra", t: t) {
@@ -396,6 +454,29 @@ struct ZaloCareView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(t.surface)
+    }
+
+    private func kpiPill(title: String, value: String, color: Color, t: NHThemeId, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.light()
+            action()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(t.muted)
+                Text(value)
+                    .font(.subheadline.weight(.heavy))
+                    .foregroundColor(color)
+                    .monospacedDigit()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(t.surface2)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
     }
 
     private func toolbarChip(_ title: String, accent: Bool = false, danger: Bool = false, t: NHThemeId, action: @escaping () -> Void) -> some View {
@@ -451,6 +532,66 @@ struct ZaloCareView: View {
     }
 
     // MARK: - Tab 0: Khách hàng CSKH & Tự động gửi
+
+    private var filteredCareList: [ZaloCareCustomer] {
+        let q = careSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokens = q.isEmpty ? [] : NHFormat.searchTokens(from: q)
+        return careList.filter { item in
+            switch careFilter {
+            case "active":
+                if !item.isActive { return false }
+            case "inactive":
+                if item.isActive { return false }
+            case "missing":
+                if !item.resolvedTarget.isEmpty { return false }
+            default:
+                break
+            }
+            if !tokens.isEmpty {
+                let hay = NHFormat.normalizeVN("\(item.customer_name ?? "") \(item.customer_code ?? "") \(item.phone ?? "") \(item.resolvedTarget)")
+                if !NHFormat.matchesPreparedTokens(haystackNormalized: hay, tokens: tokens) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    private func cleanVnPhone(_ raw: String) -> String {
+        var digits = raw.filter(\.isNumber)
+        if digits.hasPrefix("84") && digits.count >= 11 && digits.count <= 12 {
+            digits = "0" + digits.dropFirst(2)
+        }
+        if digits.hasPrefix("0") && digits.count >= 9 && digits.count <= 11 {
+            return digits
+        }
+        return ""
+    }
+
+    private func careIndex(for item: ZaloCareCustomer) -> Int? {
+        if let cid = item.customer_id, cid > 0,
+           let idx = careList.firstIndex(where: { $0.customer_id == cid }) {
+            return idx
+        }
+        return careList.firstIndex(where: { $0.id == item.id })
+    }
+
+    private func careFilterChip(_ label: String, key: String, count: Int, t: NHThemeId) -> some View {
+        let active = careFilter == key
+        return Button {
+            Haptics.light()
+            careFilter = key
+        } label: {
+            Text("\(label) · \(count)")
+                .font(.caption2.weight(.bold))
+                .foregroundColor(active ? .white : t.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(active ? t.accent : t.surface2)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
 
     private var posCustomerMatches: [Customer] {
         let q = posCustSearch.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -526,18 +667,49 @@ struct ZaloCareView: View {
 
             // 2. Care List
             sectionCard("Danh sách chăm sóc · \(careList.count)", t: t) {
-                if careList.isEmpty {
-                    Text("Chưa có khách hàng nào")
+                if !careList.isEmpty {
+                    HStack(spacing: 8) {
+                        TextField("Lọc danh sách chăm sóc", text: $careSearch)
+                            .font(.caption)
+                            .foregroundColor(t.ink)
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .background(t.surface2)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        if !careSearch.isEmpty {
+                            Button("✕") { careSearch = "" }
+                                .font(.caption.weight(.bold))
+                                .foregroundColor(t.muted)
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            careFilterChip("Tất cả", key: "all", count: careList.count, t: t)
+                            careFilterChip("Đang bật", key: "active", count: activeCareCount, t: t)
+                            careFilterChip("Đang tắt", key: "inactive", count: careList.count - activeCareCount, t: t)
+                            if missingTargetCareCount > 0 {
+                                careFilterChip("Thiếu Zalo", key: "missing", count: missingTargetCareCount, t: t)
+                            }
+                        }
+                    }
+                }
+
+                let visibleCare = filteredCareList
+                if visibleCare.isEmpty {
+                    Text(careList.isEmpty ? "Chưa có khách hàng nào" : "Không có khách phù hợp")
                         .font(.caption)
                         .foregroundColor(t.muted)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 10)
                 } else {
                     VStack(spacing: 10) {
-                        ForEach(Array(careList.enumerated()), id: \.offset) { idx, item in
-                            careCustomerRow(idx: idx, item: item, t: t)
-                            if idx < careList.count - 1 {
-                                Divider().overlay(t.line)
+                        ForEach(visibleCare) { item in
+                            if let idx = careIndex(for: item) {
+                                careCustomerRow(idx: idx, item: item, t: t)
+                                if item.id != visibleCare.last?.id {
+                                    Divider().overlay(t.line)
+                                }
                             }
                         }
                     }
@@ -557,15 +729,46 @@ struct ZaloCareView: View {
                 ruleToggleRow("Gửi dạng ảnh phiếu", key: "orderSendImage", defaultVal: true, t: t)
                 Divider().overlay(t.line)
                 featureToggleRow("Nút Gửi Zalo trên POS", key: "posQuickSendButton", t: t)
+                Divider().overlay(t.line)
+                HStack(spacing: 8) {
+                    Button("Thử trả hàng") {
+                        Task { await runSimplePost("/api/zalo-hub/proxy/api/test/latest-return", successMsg: "Đã xếp hàng phiếu trả mới nhất") }
+                    }
+                    .buttonStyle(NHActionButtonStyle(role: .outline, theme: t, compact: true, fullWidth: true))
+                    .disabled(isStaff)
+                    Button("Thử thu nợ") {
+                        Task { await runSimplePost("/api/zalo-hub/proxy/api/test/latest-debt-payment", successMsg: "Đã xếp hàng phiếu thu mới nhất") }
+                    }
+                    .buttonStyle(NHActionButtonStyle(role: .outline, theme: t, compact: true, fullWidth: true))
+                    .disabled(isStaff)
+                }
             }
 
             // 4. Message Templates
             sectionCard("Mẫu tin nhắn", t: t) {
-                templateEditor("Tin nhắn hóa đơn", text: $msgInvoice, ruleKey: "orderCustomerMessage", t: t)
+                templateEditor(
+                    "Tin nhắn hóa đơn",
+                    text: $msgInvoice,
+                    ruleKey: "orderCustomerMessage",
+                    tokens: ["{khach}", "{ma_don}", "{tong_tien}", "{no_moi}"],
+                    t: t
+                )
                 Divider().overlay(t.line)
-                templateEditor("Tin nhắn trả hàng", text: $msgReturn, ruleKey: "returnCustomerMessage", t: t)
+                templateEditor(
+                    "Tin nhắn trả hàng",
+                    text: $msgReturn,
+                    ruleKey: "returnCustomerMessage",
+                    tokens: ["{khach}", "{ma_phieu}", "{loai}", "{tong_tra}", "{no_moi}"],
+                    t: t
+                )
                 Divider().overlay(t.line)
-                templateEditor("Tin nhắn thu nợ", text: $msgDebt, ruleKey: "debtPaymentCustomerMessage", t: t)
+                templateEditor(
+                    "Tin nhắn thu nợ",
+                    text: $msgDebt,
+                    ruleKey: "debtPaymentCustomerMessage",
+                    tokens: ["{khach}", "{ma_phieu}", "{so_tien}", "{no_moi}"],
+                    t: t
+                )
             }
         }
     }
@@ -724,6 +927,34 @@ struct ZaloCareView: View {
                 }
                 Divider().overlay(t.line)
                 ruleToggleRow("Báo 0đ khi không có giao dịch", key: "tingtingSendZeroReport", defaultVal: true, t: t)
+
+                if !tingtingToken.isEmpty {
+                    Divider().overlay(t.line)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("App Android TingTing")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(t.ink)
+                            if let at = hb?.at, !at.isEmpty {
+                                Text("\(hb?.device ?? "Android") · \(at)")
+                                    .font(.caption2)
+                                    .foregroundColor(t.muted)
+                            }
+                        }
+                        Spacer()
+                        Button("Copy Token") {
+                            UIPasteboard.general.string = tingtingToken
+                            Haptics.light()
+                            store.showToast("Đã sao chép Token")
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(t.info)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(t.info.opacity(0.12))
+                        .clipShape(Capsule())
+                    }
+                }
 
                 if !prior.isEmpty {
                     Divider().overlay(t.line)
@@ -994,6 +1225,47 @@ struct ZaloCareView: View {
 
     // MARK: - Tab 3: Nhật ký, Hàng đợi & Tác vụ AI
 
+    private var filteredQueue: [ZaloQueueItem] {
+        switch queueFilter {
+        case "action":
+            return queue.filter { $0.status == "pending_approval" || $0.status == "failed" || $0.status == "simulated" }
+        case "sent":
+            return queue.filter { $0.status == "sent" }
+        default:
+            return queue
+        }
+    }
+
+    private func queueSourceLabel(_ source: String?) -> String? {
+        let s = (source ?? "").lowercased()
+        if s.contains("invoice") { return "Hóa đơn" }
+        if s.contains("return") { return "Trả hàng" }
+        if s.contains("debt") || s.contains("payment") { return "Thu nợ" }
+        if s.contains("daily_report") { return "Báo cáo" }
+        if s.contains("tingting") { return "TingTing" }
+        if s.contains("import") { return "Nhập hàng" }
+        if s.contains("low_stock") { return "Tồn thấp" }
+        if s.contains("manual") { return "Thủ công" }
+        return nil
+    }
+
+    private func queueFilterChip(_ label: String, key: String, count: Int, t: NHThemeId) -> some View {
+        let active = queueFilter == key
+        return Button {
+            Haptics.light()
+            queueFilter = key
+        } label: {
+            Text("\(label) · \(count)")
+                .font(.caption2.weight(.bold))
+                .foregroundColor(active ? .white : t.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(active ? t.accent : t.surface2)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func logsTab(_ t: NHThemeId) -> some View {
         VStack(spacing: 10) {
             Picker("Nhật ký", selection: $logSubTab) {
@@ -1004,10 +1276,19 @@ struct ZaloCareView: View {
             .pickerStyle(.segmented)
 
             if logSubTab == 0 {
-                if queue.isEmpty {
-                    emptyCard("Hàng đợi trống", t: t)
+                if !queue.isEmpty {
+                    HStack(spacing: 6) {
+                        queueFilterChip("Tất cả", key: "all", count: queue.count, t: t)
+                        queueFilterChip("Cần xử lý", key: "action", count: pendingQueueCount, t: t)
+                        queueFilterChip("Đã gửi", key: "sent", count: sentQueueCount, t: t)
+                        Spacer()
+                    }
+                }
+                let visibleQueue = filteredQueue
+                if visibleQueue.isEmpty {
+                    emptyCard(queue.isEmpty ? "Hàng đợi trống" : "Không có mục phù hợp", t: t)
                 } else {
-                    ForEach(queue) { q in
+                    ForEach(visibleQueue) { q in
                         queueCard(q, t: t)
                     }
                 }
@@ -1071,9 +1352,11 @@ struct ZaloCareView: View {
         }()
         let canSend = (st == "pending_approval" || st == "simulated" || st == "failed")
         let bodyText = (q.rawText ?? q.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sourceTag = queueSourceLabel(q.source)
+        let actualTgt = (q.actualTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 6) {
                 Text(label)
                     .font(.caption2.weight(.heavy))
                     .foregroundColor(color)
@@ -1081,15 +1364,33 @@ struct ZaloCareView: View {
                     .padding(.vertical, 3)
                     .background(color.opacity(0.14))
                     .clipShape(Capsule())
-                Text(q.target ?? "")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundColor(t.ink)
-                    .lineLimit(1)
+                if let sourceTag {
+                    Text(sourceTag)
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(t.muted)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(t.surface2)
+                        .clipShape(Capsule())
+                }
                 Spacer()
                 Text(q.sentAt ?? q.createdAt ?? "")
                     .font(.caption2)
                     .foregroundColor(t.muted)
                     .monospacedDigit()
+            }
+
+            HStack(spacing: 4) {
+                Text(q.target ?? "")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundColor(t.ink)
+                    .lineLimit(1)
+                if !actualTgt.isEmpty && actualTgt != (q.target ?? "") {
+                    Text("→ \(actualTgt)")
+                        .font(.caption)
+                        .foregroundColor(t.muted)
+                        .lineLimit(1)
+                }
             }
 
             if let err = q.error, !err.isEmpty {
@@ -1312,9 +1613,10 @@ struct ZaloCareView: View {
             set: { newVal in
                 features[key] = newVal
                 var payload: [String: Any] = ["features": [key: newVal]]
-                if alsoOrderSendToCustomer && newVal {
-                    rules["orderSendToCustomer"] = true
-                    payload["rules"] = ["orderSendToCustomer": true]
+                if alsoOrderSendToCustomer {
+                    let anyOrderSend = (features["autoSendCompletedOrder"] ?? false) || (features["autoSendEditedOrder"] ?? false)
+                    rules["orderSendToCustomer"] = anyOrderSend
+                    payload["rules"] = ["orderSendToCustomer": anyOrderSend]
                 }
                 Task { await saveConfigPayload(payload, toastMsg: "Đã lưu") }
             }
@@ -1376,7 +1678,7 @@ struct ZaloCareView: View {
         }
     }
 
-    private func templateEditor(_ label: String, text: Binding<String>, ruleKey: String, t: NHThemeId) -> some View {
+    private func templateEditor(_ label: String, text: Binding<String>, ruleKey: String, tokens: [String] = [], t: NHThemeId) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(label)
@@ -1389,6 +1691,26 @@ struct ZaloCareView: View {
                 .font(.caption.weight(.bold))
                 .foregroundColor(t.accent)
                 .disabled(isStaff)
+            }
+            if !tokens.isEmpty && !isStaff {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(tokens, id: \.self) { tok in
+                            Button(tok) {
+                                Haptics.light()
+                                let cur = text.wrappedValue
+                                text.wrappedValue = cur.isEmpty || cur.hasSuffix(" ") ? "\(cur)\(tok)" : "\(cur) \(tok)"
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(t.info)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(t.info.opacity(0.11))
+                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
             TextEditor(text: text)
                 .font(.caption)
@@ -1430,8 +1752,11 @@ struct ZaloCareView: View {
         queue = state.queue ?? []
         tasks = state.tasks ?? []
         logs = state.logs ?? []
+        store.zaloBrowserStatus = browserStatus
+        store.zaloPendingCount = pendingQueueCount
         if let cfg = state.config {
             features = cfg.features ?? [:]
+            store.zaloQuickSendEnabled = features["posQuickSendButton"] ?? false
             careList = cfg.customerZaloMap ?? []
             var nextDrafts: [String: String] = [:]
             for c in careList {
@@ -1472,6 +1797,7 @@ struct ZaloCareView: View {
                 dailyReportTime = r.dailyReportTime ?? "20:00"
                 tingtingTargetChat = r.tingtingTargetChat ?? ""
                 tingtingCutoffTime = r.tingtingCutoffTime ?? "18:00"
+                tingtingToken = r.tingtingToken ?? ""
                 importTargetChat = r.importTargetChat ?? ""
                 lowStockTargetChat = r.lowStockTargetChat ?? ""
                 lowStockThresholdText = String(Int(r.lowStockThreshold ?? 5))
@@ -1520,22 +1846,25 @@ struct ZaloCareView: View {
     }
 
     private func addCareCustomer(_ cust: Customer) async {
-        let phone = (cust.phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let validPhone = cleanVnPhone(cust.phone ?? "")
+        let hasValidPhone = !validPhone.isEmpty
         let entry = ZaloCareCustomer(
             customer_id: cust.id,
             customer_code: cust.code,
             customer_name: cust.name,
-            phone: phone,
+            phone: cust.phone ?? "",
             debt: cust.debt,
-            zalo_target: phone.isEmpty ? cust.name : phone,
-            zalo_name: phone.isEmpty ? cust.name : phone,
-            enabled: true,
-            auto_send: true
+            zalo_target: validPhone,
+            zalo_name: validPhone,
+            enabled: hasValidPhone,
+            auto_send: hasValidPhone
         )
         careList.insert(entry, at: 0)
         targetDrafts[entry.id] = entry.resolvedTarget
         posCustSearch = ""
-        await saveConfigPayload(["customerZaloMap": serializeCareList(careList)], toastMsg: "Đã thêm \(cust.name)")
+        careFilter = "all"
+        let msg = hasValidPhone ? "Đã thêm & bật \(cust.name)" : "Đã thêm \(cust.name) · Điền tên Zalo rồi bật"
+        await saveConfigPayload(["customerZaloMap": serializeCareList(careList)], toastMsg: msg)
     }
 
     private func toggleCareCustomer(idx: Int, enabled: Bool) async {
@@ -1706,37 +2035,35 @@ private struct ZaloQueueImageSheet: View {
     @EnvironmentObject private var theme: ThemeManager
     @Environment(\.dismiss) private var dismiss
 
-    private var imageURL: URL? {
-        guard let img = item.imageFile, !img.isEmpty else { return nil }
-        return URL(string: "\(APIClient.shared.baseURL)/api/zalo-hub/proxy/api/queue-img/\(img)")
-    }
+    @State private var loadedImage: UIImage? = nil
+    @State private var isLoading: Bool = true
+    @State private var errorMsg: String? = nil
 
     var body: some View {
         let t = theme.themeId
         NavigationStack {
             ZStack {
                 t.bg.ignoresSafeArea()
-                if let url = imageURL {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            ScrollView([.vertical, .horizontal]) {
-                                image
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(maxWidth: .infinity)
-                                    .padding(12)
-                            }
-                        case .failure:
-                            Text("Không tải được ảnh")
-                                .foregroundColor(t.muted)
-                        default:
-                            ProgressView()
-                        }
+                if isLoading {
+                    ProgressView()
+                } else if let img = loadedImage {
+                    ScrollView([.vertical, .horizontal]) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .padding(12)
                     }
                 } else {
-                    Text("Không có ảnh")
-                        .foregroundColor(t.muted)
+                    VStack(spacing: 10) {
+                        Text(errorMsg ?? "Không tải được ảnh")
+                            .font(.subheadline)
+                            .foregroundColor(t.muted)
+                        Button("Thử lại") {
+                            Task { await loadImage() }
+                        }
+                        .buttonStyle(NHActionButtonStyle(role: .primary, theme: t, compact: true))
+                    }
                 }
             }
             .navigationTitle(item.target ?? "Ảnh gửi Zalo")
@@ -1748,6 +2075,30 @@ private struct ZaloQueueImageSheet: View {
                         .foregroundColor(t.ink)
                 }
             }
+            .task {
+                await loadImage()
+            }
+        }
+    }
+
+    private func loadImage() async {
+        guard let imgName = item.imageFile, !imgName.isEmpty else {
+            isLoading = false
+            errorMsg = "Không có ảnh"
+            return
+        }
+        isLoading = true
+        errorMsg = nil
+        defer { isLoading = false }
+        do {
+            let data = try await APIClient.shared.requestBinary("/api/zalo-hub/proxy/api/queue-img/\(imgName)")
+            if let ui = UIImage(data: data) {
+                loadedImage = ui
+            } else {
+                errorMsg = "Dữ liệu ảnh không hợp lệ"
+            }
+        } catch {
+            errorMsg = error.localizedDescription
         }
     }
 }

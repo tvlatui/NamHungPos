@@ -180,7 +180,7 @@ struct MainTabView: View {
                 icon: "line.3.horizontal",
                 activeIcon: "line.3.horizontal",
                 tab: .menu,
-                badge: store.aiPendingCount,
+                badge: store.aiPendingCount + store.zaloPendingCount + (store.zaloBrowserStatus == "qr_required" ? 1 : 0),
                 t: t
             )
         }

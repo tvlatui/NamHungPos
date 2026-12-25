@@ -323,6 +323,7 @@ struct InvoiceDetailSheet: View {
     @State private var showPaymentEditSheet = false
     @State private var showPrintPreview = false
     @State private var showReturnSheet = false
+    @State private var isSendingZalo = false
 
     private var inv: Invoice { fullInvoice ?? invoice }
 
@@ -423,50 +424,62 @@ struct InvoiceDetailSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(t.line, lineWidth: 1))
 
-                    // Action Buttons (In hóa đơn, Trả hàng, Copy ra Bán hàng, Chỉnh sửa HĐ, Hủy)
+                    // Action Buttons (In hóa đơn, Gửi Zalo, Trả hàng, Copy ra Bán hàng, Chỉnh sửa HĐ, Hủy)
                     VStack(spacing: 10) {
                         HStack(spacing: 10) {
                             Button {
                                 showPrintPreview = true
                             } label: {
-                                Label("In & Chia sẻ", systemImage: "printer.fill")
+                                Text("In & Chia sẻ")
                             }
                             .buttonStyle(NHActionButtonStyle(role: .primary, theme: t, fullWidth: true))
 
-                            if !inv.isCancelled {
+                            if !inv.isCancelled && store.zaloQuickSendEnabled {
+                                Button {
+                                    Task { await sendInvoiceZalo() }
+                                } label: {
+                                    if isSendingZalo {
+                                        ProgressView().tint(.white)
+                                    } else {
+                                        Text("Gửi Zalo")
+                                    }
+                                }
+                                .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, fullWidth: true))
+                                .disabled(isSendingZalo)
+                            }
+                        }
+
+                        if !inv.isCancelled {
+                            HStack(spacing: 10) {
                                 Button {
                                     showReturnSheet = true
                                 } label: {
-                                    Label("Trả hàng", systemImage: "arrow.uturn.backward.circle.fill")
+                                    Text("Trả hàng")
+                                }
+                                .buttonStyle(NHActionButtonStyle(role: .outline, theme: t, fullWidth: true))
+
+                                Button {
+                                    showEditOptions = true
+                                } label: {
+                                    Text("Chỉnh sửa HĐ")
                                 }
                                 .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, fullWidth: true))
                             }
                         }
 
-                        HStack(spacing: 10) {
-                            Button {
-                                store.openInvoiceInPos(inv, isEditMode: false)
-                                dismiss()
-                            } label: {
-                                Label("Copy ra Bán hàng", systemImage: "doc.on.doc")
-                            }
-                            .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, fullWidth: true))
-
-                            if !inv.isCancelled {
-                                Button {
-                                    showEditOptions = true
-                                } label: {
-                                    Label("Chỉnh sửa HĐ", systemImage: "pencil")
-                                }
-                                .buttonStyle(NHActionButtonStyle(role: .primary, theme: t, fullWidth: true))
-                            }
+                        Button {
+                            store.openInvoiceInPos(inv, isEditMode: false)
+                            dismiss()
+                        } label: {
+                            Text("Copy ra Bán hàng")
                         }
+                        .buttonStyle(NHActionButtonStyle(role: .outline, theme: t, fullWidth: true))
 
                         if !inv.isCancelled && !store.isStaffMode {
                             Button {
                                 showCancelConfirm = true
                             } label: {
-                                Label("Hủy hóa đơn & hoàn kho", systemImage: "xmark.circle")
+                                Text("Hủy hóa đơn & hoàn kho")
                             }
                             .buttonStyle(NHActionButtonStyle(role: .danger, theme: t, fullWidth: true))
                         }
@@ -541,6 +554,36 @@ struct InvoiceDetailSheet: View {
                 Button("Không", role: .cancel) {}
             }
         }
+    }
+
+    private func sendInvoiceZalo() async {
+        isSendingZalo = true
+        defer { isSendingZalo = false }
+        let tpl = store.selectedPrintTemplate
+        let html = ReceiptHTMLBuilder.buildInvoiceHTML(
+            invoice: inv,
+            settings: store.settings,
+            templateCode: tpl,
+            isDraft: false,
+            qrMemo: ""
+        )
+        let snap = ReceiptOffscreenSnapshotter()
+        let img = await snap.renderPNG(html: html, isK80: tpl == "B")
+        let ctx = ZaloReceiptContext(
+            source: "pos_invoice_btn",
+            customerId: inv.customer_id,
+            customerPhone: inv.customer_phone,
+            customerName: inv.customer_name,
+            fallbackText: "Hóa đơn \(inv.code) — \(inv.customer_name ?? "Khách lẻ") — Tổng \(NHFormat.moneyVND(inv.total_payable))",
+            meta: [
+                "invoice_id": inv.id,
+                "invoice_code": inv.code,
+                "customer_name": inv.customer_name ?? "",
+                "total_payable": inv.total_payable,
+                "new_debt": inv.new_debt ?? 0
+            ]
+        )
+        _ = await store.sendReceiptImageToZalo(context: ctx, image: img)
     }
 
     private func summaryRow(_ label: String, _ value: String, bold: Bool = false, valueColor: Color? = nil, t: NHThemeId) -> some View {
@@ -667,6 +710,7 @@ struct ReturnInvoiceDetailSheet: View {
 
     @State private var showPrintPreview = false
     @State private var showCancelConfirm = false
+    @State private var isSendingZalo = false
 
     private var isExchange: Bool {
         !(returnInvoice.buy_more_items ?? []).isEmpty || (returnInvoice.doc_type ?? "").contains("Đổi")
@@ -735,12 +779,28 @@ struct ReturnInvoiceDetailSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(t.line, lineWidth: 1))
 
-                    Button {
-                        showPrintPreview = true
-                    } label: {
-                        Label("Xem trước & In phiếu \(isExchange ? "đổi trả" : "trả hàng")", systemImage: "printer.fill")
+                    HStack(spacing: 10) {
+                        Button {
+                            showPrintPreview = true
+                        } label: {
+                            Text("Xem trước & In")
+                        }
+                        .buttonStyle(NHActionButtonStyle(role: .primary, theme: t, fullWidth: true))
+
+                        if store.zaloQuickSendEnabled {
+                            Button {
+                                Task { await sendReturnZalo() }
+                            } label: {
+                                if isSendingZalo {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Text("Gửi Zalo")
+                                }
+                            }
+                            .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, fullWidth: true))
+                            .disabled(isSendingZalo)
+                        }
                     }
-                    .buttonStyle(NHActionButtonStyle(role: .primary, theme: t, fullWidth: true))
 
                     if !store.isStaffMode {
                         Button {
@@ -791,6 +851,32 @@ struct ReturnInvoiceDetailSheet: View {
                 Button("Không", role: .cancel) {}
             }
         }
+    }
+
+    private func sendReturnZalo() async {
+        isSendingZalo = true
+        defer { isSendingZalo = false }
+        let ret = returnInvoice
+        let html = ReceiptHTMLBuilder.buildReturnReceiptHTML(ret: ret, settings: store.settings, qrMemo: "")
+        let snap = ReceiptOffscreenSnapshotter()
+        let img = await snap.renderPNG(html: html, isK80: false)
+        let ctx = ZaloReceiptContext(
+            source: "pos_return_btn",
+            customerId: ret.customer_id,
+            customerPhone: ret.customer_phone,
+            customerName: ret.customer_name,
+            fallbackText: "\(ret.doc_type ?? "Trả hàng") \(ret.displayCode) — \(ret.customer_name ?? "Khách lẻ") — Tổng trả \(NHFormat.moneyVND(ret.total_return ?? 0))",
+            meta: [
+                "return_id": ret.id,
+                "return_code": ret.displayCode,
+                "doc_type": ret.doc_type ?? "Trả hàng",
+                "customer_name": ret.customer_name ?? "",
+                "total_return": ret.total_return ?? 0,
+                "total_buy_more": ret.total_buy_more ?? 0,
+                "new_debt": ret.new_debt ?? 0
+            ]
+        )
+        _ = await store.sendReceiptImageToZalo(context: ctx, image: img)
     }
 
     private func returnItemsSection(title: String, items: [ReturnInvoiceItem], accent: Color, t: NHThemeId) -> some View {

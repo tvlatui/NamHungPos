@@ -182,6 +182,8 @@ private struct CustomerDetailSheet: View {
     @State private var loadingDocId: String? = nil
     @State private var zaloStatus: ZaloCustomerCareStatus? = nil
     @State private var isUpdatingZalo: Bool = false
+    @State private var showZaloEditAlert: Bool = false
+    @State private var zaloTargetDraft: String = ""
 
     private var latest: Customer {
         store.customers.first(where: { $0.id == customer.id }) ?? customer
@@ -311,56 +313,84 @@ private struct CustomerDetailSheet: View {
 
                             // Row 4: Zalo CSKH
                             if let zs = zaloStatus {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "bubble.left.and.bubble.right.fill")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundColor(zs.inCare == true ? t.info : t.muted)
-                                    if zs.inCare == true {
-                                        Text("Zalo: \(zs.target ?? c.phone ?? c.name)")
+                                VStack(spacing: 6) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "bubble.left.and.bubble.right.fill")
                                             .font(.caption.weight(.bold))
-                                            .foregroundColor(t.ink)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        if !store.isStaffMode {
-                                            Button {
-                                                Task { await sendLatestInvoiceZalo(c, target: zs.target ?? c.phone ?? c.name) }
-                                            } label: {
-                                                if isUpdatingZalo {
-                                                    ProgressView().scaleEffect(0.75)
-                                                } else {
-                                                    Text("Gửi HĐ")
+                                            .foregroundColor(zs.inCare == true ? t.info : t.muted)
+                                        if zs.inCare == true {
+                                            Text("Zalo: \(zs.target ?? c.phone ?? c.name)")
+                                                .font(.caption.weight(.bold))
+                                                .foregroundColor(t.ink)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            if !store.isStaffMode {
+                                                Button("Sửa") {
+                                                    zaloTargetDraft = zs.target ?? c.phone ?? c.name
+                                                    showZaloEditAlert = true
                                                 }
-                                            }
-                                            .font(.caption.weight(.bold))
-                                            .foregroundColor(.white)
-                                            .padding(.horizontal, 11)
-                                            .padding(.vertical, 6)
-                                            .background(t.info)
-                                            .clipShape(Capsule())
-                                            .disabled(isUpdatingZalo)
-                                        }
-                                    } else {
-                                        Text("Zalo CSKH")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundColor(t.muted)
-                                        Spacer()
-                                        if !store.isStaffMode {
-                                            Button {
-                                                Task { await enableZaloCare(c) }
-                                            } label: {
-                                                if isUpdatingZalo {
-                                                    ProgressView().scaleEffect(0.75)
-                                                } else {
-                                                    Text("Bật CSKH")
+                                                .font(.caption.weight(.bold))
+                                                .foregroundColor(t.ink)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 5)
+                                                .background(t.surface)
+                                                .clipShape(Capsule())
+                                                .disabled(isUpdatingZalo)
+
+                                                Button {
+                                                    Task { await setZaloCareState(c, enabled: false, targetOverride: zs.target) }
+                                                } label: {
+                                                    Text("Tắt")
                                                 }
+                                                .font(.caption.weight(.bold))
+                                                .foregroundColor(t.danger)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 5)
+                                                .background(t.dangerSoft)
+                                                .clipShape(Capsule())
+                                                .disabled(isUpdatingZalo)
+
+                                                Button {
+                                                    Task { await sendLatestInvoiceZalo(c, target: zs.target ?? c.phone ?? c.name) }
+                                                } label: {
+                                                    if isUpdatingZalo {
+                                                        ProgressView().scaleEffect(0.75)
+                                                    } else {
+                                                        Text("Gửi HĐ")
+                                                    }
+                                                }
+                                                .font(.caption.weight(.bold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(t.info)
+                                                .clipShape(Capsule())
+                                                .disabled(isUpdatingZalo)
                                             }
-                                            .font(.caption.weight(.bold))
-                                            .foregroundColor(t.info)
-                                            .padding(.horizontal, 11)
-                                            .padding(.vertical, 6)
-                                            .background(t.info.opacity(0.12))
-                                            .clipShape(Capsule())
-                                            .disabled(isUpdatingZalo)
+                                        } else {
+                                            Text("Zalo CSKH")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(t.muted)
+                                            Spacer()
+                                            if !store.isStaffMode {
+                                                Button {
+                                                    zaloTargetDraft = (c.phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? c.name : (c.phone ?? "")
+                                                    showZaloEditAlert = true
+                                                } label: {
+                                                    if isUpdatingZalo {
+                                                        ProgressView().scaleEffect(0.75)
+                                                    } else {
+                                                        Text("Bật CSKH")
+                                                    }
+                                                }
+                                                .font(.caption.weight(.bold))
+                                                .foregroundColor(t.info)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 5)
+                                                .background(t.info.opacity(0.12))
+                                                .clipShape(Capsule())
+                                                .disabled(isUpdatingZalo)
+                                            }
                                         }
                                     }
                                 }
@@ -520,8 +550,17 @@ private struct CustomerDetailSheet: View {
                     jobName: "PhieuThu_\(rcp.code)",
                     invoice: nil,
                     returnInvoice: nil,
-                    customHTML: rcp.html
+                    customHTML: rcp.html,
+                    zaloContext: rcp.zaloContext
                 )
+            }
+            .alert("Tên Zalo / SĐT chăm sóc", isPresented: $showZaloEditAlert) {
+                TextField("Tên Zalo hoặc SĐT", text: $zaloTargetDraft)
+                Button("Hủy", role: .cancel) {}
+                Button("Lưu & Bật") {
+                    let clean = zaloTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task { await setZaloCareState(c, enabled: true, targetOverride: clean) }
+                }
             }
             .confirmationDialog("Xóa khách hàng \(c.name)?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("Xóa khách hàng", role: .destructive) {
@@ -585,17 +624,22 @@ private struct CustomerDetailSheet: View {
         }
     }
 
-    private func enableZaloCare(_ c: Customer) async {
+    private func setZaloCareState(_ c: Customer, enabled: Bool, targetOverride: String?) async {
         isUpdatingZalo = true
         defer { isUpdatingZalo = false }
         do {
             let state: ZaloStateResponse = try await APIClient.shared.request("/api/zalo-hub/proxy/api/state")
             var list = state.config?.customerZaloMap ?? []
             let phone = (c.phone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let target = phone.isEmpty ? c.name : phone
+            let overrideClean = (targetOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let target = !overrideClean.isEmpty ? overrideClean : (phone.isEmpty ? c.name : phone)
             if let idx = list.firstIndex(where: { $0.customer_id == c.id }) {
-                list[idx].enabled = true
-                list[idx].auto_send = true
+                list[idx].enabled = enabled
+                list[idx].auto_send = enabled
+                if !overrideClean.isEmpty {
+                    list[idx].zalo_target = overrideClean
+                    list[idx].zalo_name = overrideClean
+                }
             } else {
                 list.insert(
                     ZaloCareCustomer(
@@ -606,8 +650,8 @@ private struct CustomerDetailSheet: View {
                         debt: c.debt,
                         zalo_target: target,
                         zalo_name: target,
-                        enabled: true,
-                        auto_send: true
+                        enabled: enabled,
+                        auto_send: enabled
                     ),
                     at: 0
                 )
@@ -631,7 +675,8 @@ private struct CustomerDetailSheet: View {
                 body: ["customerZaloMap": payload]
             )
             await loadZaloStatus()
-            store.showToast("Đã bật CSKH Zalo")
+            await store.refreshZaloSummary()
+            store.showToast(enabled ? "Đã lưu CSKH Zalo" : "Đã tắt CSKH Zalo")
         } catch {
             store.showToast(error.localizedDescription, isError: true)
         }
@@ -693,7 +738,22 @@ private struct CustomerDetailSheet: View {
                 newDebt: c.debt,
                 settings: store.settings
             )
-            openedPaymentReceipt = CompletedDebtReceipt(code: code, html: html)
+            let payCtx = ZaloReceiptContext(
+                source: "pos_payment_btn",
+                customerId: c.id,
+                customerPhone: c.phone,
+                customerName: c.name,
+                fallbackText: "Phiếu thu \(code) — \(c.name) — Đã thu \(NHFormat.moneyVND(paidAmt))",
+                meta: [
+                    "payment_code": code,
+                    "customer_name": c.name,
+                    "paid_amount": paidAmt,
+                    "old_debt": c.debt + paidAmt,
+                    "new_debt": c.debt,
+                    "payment_method": h.payment_method ?? "Tiền mặt"
+                ]
+            )
+            openedPaymentReceipt = CompletedDebtReceipt(code: code, html: html, zaloContext: payCtx)
         }
     }
 }
@@ -704,6 +764,7 @@ private struct CompletedDebtReceipt: Identifiable {
     let id = UUID()
     let code: String
     let html: String
+    let zaloContext: ZaloReceiptContext?
 }
 
 struct PayDebtSheet: View {
@@ -939,6 +1000,7 @@ struct PayDebtSheet: View {
                     invoice: nil,
                     returnInvoice: nil,
                     customHTML: rcp.html,
+                    zaloContext: rcp.zaloContext,
                     onClose: { dismiss() }
                 )
             }
@@ -982,7 +1044,22 @@ struct PayDebtSheet: View {
                 newDebt: newDebtFinal,
                 settings: store.settings
             )
-            completedReceipt = CompletedDebtReceipt(code: receiptCode, html: html)
+            let payCtx = ZaloReceiptContext(
+                source: "pos_payment_btn",
+                customerId: customer.id,
+                customerPhone: customer.phone,
+                customerName: customer.name,
+                fallbackText: "Phiếu thu \(receiptCode) — \(customer.name) — Đã thu \(NHFormat.moneyVND(paidFinal))",
+                meta: [
+                    "payment_code": receiptCode,
+                    "customer_name": customer.name,
+                    "paid_amount": paidFinal,
+                    "old_debt": oldDebt,
+                    "new_debt": newDebtFinal,
+                    "payment_method": method
+                ]
+            )
+            completedReceipt = CompletedDebtReceipt(code: receiptCode, html: html, zaloContext: payCtx)
         } catch {
             store.showToast(error.localizedDescription, isError: true)
             Haptics.error()

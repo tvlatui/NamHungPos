@@ -182,6 +182,12 @@ struct MenuSettingsView: View {
                     Haptics.light()
                     showNativeZaloCare = true
                 } label: {
+                    let zStatus = store.zaloBrowserStatus
+                    let zOnline = zStatus == "logged_in"
+                    let zWarn = zStatus == "qr_required" || zStatus == "error"
+                    let zDotColor: Color = zOnline ? t.success : (zWarn ? t.danger : t.muted)
+                    let zLabel: String = zOnline ? "Online" : (zStatus == "qr_required" ? "Cần QR" : (zStatus == "error" ? "Lỗi" : ""))
+
                     HStack(spacing: 12) {
                         Image(systemName: "bubble.left.and.bubble.right.fill")
                             .font(.system(size: 18, weight: .semibold))
@@ -193,6 +199,27 @@ struct MenuSettingsView: View {
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(t.ink)
                         Spacer()
+                        if store.zaloPendingCount > 0 {
+                            Text("\(store.zaloPendingCount)")
+                                .font(.caption2.weight(.heavy))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(t.danger)
+                                .clipShape(Capsule())
+                        }
+                        if !zLabel.isEmpty {
+                            HStack(spacing: 4) {
+                                Circle().fill(zDotColor).frame(width: 7, height: 7)
+                                Text(zLabel)
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(zDotColor)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(zDotColor.opacity(0.12))
+                            .clipShape(Capsule())
+                        }
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.bold))
                             .foregroundColor(t.muted)
