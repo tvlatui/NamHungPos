@@ -28,10 +28,52 @@ struct InvoicesResponse: Codable {
     let matched_count: Int?
 }
 
+struct RemotePrintResult: Codable {
+    let attempted: Bool?
+    let ok: Bool?
+    let jobId: String?
+    let printer: String?
+    let paper: String?
+    let error: String?
+}
+
+struct RemotePrintHealthResponse: Codable {
+    let ok: Bool?
+    let online: Bool?
+    let via: String?
+    let printer: String?
+    let status: String?
+    let jobCount: Int?
+    let configured: Bool?
+    let auto_on_paid: Bool?
+    let paper: String?
+    let copies: Int?
+    let error: String?
+}
+
+struct RemotePrintConfigResponse: Codable {
+    let ok: Bool?
+    let configured: Bool?
+    let auto_on_paid: Bool?
+    let paper: String?
+    let copies: Int?
+    let error: String?
+}
+
+struct RemotePrintActionResponse: Codable {
+    let ok: Bool?
+    let jobId: String?
+    let printer: String?
+    let paper: String?
+    let invoice_code: String?
+    let error: String?
+}
+
 struct SingleInvoiceResponse: Codable {
     let invoice: Invoice?
     let id: Int?
     let code: String?
+    let remote_print: RemotePrintResult?
 }
 
 struct SettingsResponse: Codable {

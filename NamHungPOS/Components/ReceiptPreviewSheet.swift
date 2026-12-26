@@ -303,6 +303,7 @@ struct ReceiptPreviewSheet: View {
     @State private var qrMemoText: String = ""
     @State private var isCapturingPNG = false
     @State private var isSendingZalo = false
+    @State private var isRemotePrinting = false
     @State private var sharedBundle: ShareImagesBundle?
 
     private var resolvedZaloContext: ZaloReceiptContext? {
@@ -450,12 +451,25 @@ struct ReceiptPreviewSheet: View {
                         .disabled(isCapturingPNG || isSendingZalo)
 
                         Button {
-                            webCtrl.printAirPrint(jobName: jobName)
+                            Task { await sendToCanonPrinter() }
                         } label: {
-                            Text("In phiếu")
-                                .lineLimit(1)
+                            if isRemotePrinting {
+                                ProgressView().tint(.white)
+                            } else {
+                                Text("In Canon")
+                                    .lineLimit(1)
+                            }
                         }
                         .buttonStyle(NHActionButtonStyle(role: .primary, theme: t, fullWidth: true))
+                        .disabled(isRemotePrinting)
+
+                        Button {
+                            webCtrl.printAirPrint(jobName: jobName)
+                        } label: {
+                            Text("AirPrint")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(NHActionButtonStyle(role: .outline, theme: t, fullWidth: true))
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
@@ -487,6 +501,16 @@ struct ReceiptPreviewSheet: View {
             .sheet(item: $sharedBundle) { bundle in
                 ShareImagesSheet(images: bundle.images)
             }
+        }
+    }
+
+    private func sendToCanonPrinter() async {
+        isRemotePrinting = true
+        defer { isRemotePrinting = false }
+        if let inv = invoice, !isDraft, inv.id > 0 {
+            _ = await store.remotePrintInvoice(id: inv.id, html: renderedHTML)
+        } else {
+            _ = await store.remotePrintHTML(html: renderedHTML, title: title)
         }
     }
 

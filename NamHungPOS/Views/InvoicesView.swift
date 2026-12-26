@@ -324,6 +324,7 @@ struct InvoiceDetailSheet: View {
     @State private var showPrintPreview = false
     @State private var showReturnSheet = false
     @State private var isSendingZalo = false
+    @State private var isRemotePrinting = false
 
     private var inv: Invoice { fullInvoice ?? invoice }
 
@@ -424,7 +425,7 @@ struct InvoiceDetailSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(t.line, lineWidth: 1))
 
-                    // Action Buttons (In hóa đơn, Gửi Zalo, Trả hàng, Copy ra Bán hàng, Chỉnh sửa HĐ, Hủy)
+                    // Action Buttons (In hóa đơn, In lại Canon, Gửi Zalo, Trả hàng, Copy ra Bán hàng, Chỉnh sửa HĐ, Hủy)
                     VStack(spacing: 10) {
                         HStack(spacing: 10) {
                             Button {
@@ -434,19 +435,35 @@ struct InvoiceDetailSheet: View {
                             }
                             .buttonStyle(NHActionButtonStyle(role: .primary, theme: t, fullWidth: true))
 
-                            if !inv.isCancelled && store.zaloQuickSendEnabled {
-                                Button {
-                                    Task { await sendInvoiceZalo() }
-                                } label: {
-                                    if isSendingZalo {
-                                        ProgressView().tint(.white)
-                                    } else {
-                                        Text("Gửi Zalo")
-                                    }
+                            Button {
+                                Task {
+                                    isRemotePrinting = true
+                                    defer { isRemotePrinting = false }
+                                    _ = await store.remotePrintInvoice(id: inv.id)
                                 }
-                                .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, fullWidth: true))
-                                .disabled(isSendingZalo)
+                            } label: {
+                                if isRemotePrinting {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Text("In lại hóa đơn")
+                                }
                             }
+                            .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, fullWidth: true))
+                            .disabled(isRemotePrinting)
+                        }
+
+                        if !inv.isCancelled && store.zaloQuickSendEnabled {
+                            Button {
+                                Task { await sendInvoiceZalo() }
+                            } label: {
+                                if isSendingZalo {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Text("Gửi Zalo")
+                                }
+                            }
+                            .buttonStyle(NHActionButtonStyle(role: .secondary, theme: t, fullWidth: true))
+                            .disabled(isSendingZalo)
                         }
 
                         if !inv.isCancelled {

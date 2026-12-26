@@ -357,7 +357,7 @@ final class APIClient {
 
     private func sessionForPath(_ path: String) -> URLSession {
         let p = path.hasPrefix("/") ? path : "/\(path)"
-        if p.hasPrefix("/api/ai/") || p.hasPrefix("/api/pos-ghitay/ocr") {
+        if p.hasPrefix("/api/ai/") || p.hasPrefix("/api/pos-ghitay/ocr") || p.hasPrefix("/api/remote-print/") || p == "/api/invoices" {
             return aiSession
         }
         return session

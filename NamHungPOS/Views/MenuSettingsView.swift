@@ -37,6 +37,10 @@ struct MenuSettingsView: View {
     @State private var printerPort = "9100"
     @State private var bankAccount = ""
     @State private var bankOwner = ""
+    @State private var isCheckingCanon = false
+    @State private var isTestingCanon = false
+    @State private var rpAutoOnPaid = true
+    @State private var rpPaper = "A5"
 
     // OTA / SideStore Update & Backup State
     @State private var isDownloadingIPA = false
@@ -456,6 +460,69 @@ struct MenuSettingsView: View {
             .padding(.vertical, 4)
         }
 
+        Section("Máy in Canon LBP2900") {
+            HStack {
+                Text("Trạng thái")
+                Spacer()
+                if isCheckingCanon {
+                    ProgressView().scaleEffect(0.8)
+                } else if store.remotePrintHealth?.online == true {
+                    Text("Sẵn sàng")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(t.success)
+                } else {
+                    Text("Ngoại tuyến")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(t.danger)
+                }
+            }
+            Toggle("Tự động in khi thanh toán", isOn: $rpAutoOnPaid)
+                .onChange(of: rpAutoOnPaid) { newVal in
+                    guard store.remotePrintHealth?.auto_on_paid != newVal else { return }
+                    Task { await store.updateRemotePrintConfig(autoOnPaid: newVal) }
+                }
+            Picker("Khổ giấy", selection: $rpPaper) {
+                Text("A5").tag("A5")
+                Text("A4").tag("A4")
+            }
+            .onChange(of: rpPaper) { newVal in
+                guard store.remotePrintHealth?.paper != newVal else { return }
+                Task { await store.updateRemotePrintConfig(paper: newVal) }
+            }
+            HStack(spacing: 8) {
+                Button {
+                    Task {
+                        isCheckingCanon = true
+                        defer { isCheckingCanon = false }
+                        if let h = await store.fetchRemotePrintHealth() {
+                            rpAutoOnPaid = h.auto_on_paid ?? rpAutoOnPaid
+                            rpPaper = h.paper ?? rpPaper
+                        }
+                    }
+                } label: {
+                    Text("Kiểm tra")
+                }
+                .buttonStyle(NHActionButtonStyle(role: .outline, theme: t, compact: true, fullWidth: true))
+                .disabled(isCheckingCanon)
+
+                Button {
+                    Task {
+                        isTestingCanon = true
+                        defer { isTestingCanon = false }
+                        await store.testRemotePrinter(paper: rpPaper)
+                    }
+                } label: {
+                    if isTestingCanon {
+                        ProgressView().tint(.white)
+                    } else {
+                        Text("In thử")
+                    }
+                }
+                .buttonStyle(NHActionButtonStyle(role: .primary, theme: t, compact: true, fullWidth: true))
+                .disabled(isTestingCanon)
+            }
+        }
+
         Section("Mẫu in hóa đơn (A / B / C / D)") {
             HStack {
                 Text("Mẫu mặc định hiện tại")
@@ -705,6 +772,18 @@ struct MenuSettingsView: View {
         printerPort = String(store.settings.label_printer_port ?? 9100)
         bankAccount = store.settings.bank_account ?? ""
         bankOwner = store.settings.bank_owner ?? ""
+        if let h = store.remotePrintHealth {
+            rpAutoOnPaid = h.auto_on_paid ?? true
+            rpPaper = h.paper ?? "A5"
+        }
+        Task {
+            isCheckingCanon = true
+            defer { isCheckingCanon = false }
+            if let h = await store.fetchRemotePrintHealth() {
+                rpAutoOnPaid = h.auto_on_paid ?? rpAutoOnPaid
+                rpPaper = h.paper ?? rpPaper
+            }
+        }
     }
 
     private func runConnectionTest() async {

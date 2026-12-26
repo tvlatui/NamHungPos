@@ -55,6 +55,7 @@ final class AppStore: ObservableObject {
 
     @Published var serverURL: String = APIClient.shared.baseURL
     @Published var isStaffMode: Bool = (APIClient.shared.appRole == "staff")
+    @Published var remotePrintHealth: RemotePrintHealthResponse? = nil
 
     // Fast normalized search lookup tables (built off Main Thread!)
     private(set) var productSearchIndex: [Int: String] = [:]
@@ -748,11 +749,155 @@ final class AppStore: ObservableObject {
         await pushPosDraftsToServer(force: true)
         if editingId != nil {
             showToast("Đã cập nhật hóa đơn \(createdInv.code)")
+        } else if let rp = res.remote_print, rp.attempted == true {
+            if rp.ok == true {
+                showToast("Đã thanh toán \(createdInv.code) · Đã in \(rp.printer ?? "Canon LBP2900")")
+            } else {
+                showToast("Đã lưu \(createdInv.code), lỗi in Canon: \(rp.error ?? "máy in ngoại tuyến")", isError: true)
+            }
         } else {
             showToast("Đã thanh toán hóa đơn \(createdInv.code)")
         }
         await syncAll(force: true)
         return createdInv
+    }
+
+    // MARK: - Remote Canon LBP2900 Print Server (via Linux Backend)
+
+    @discardableResult
+    func fetchRemotePrintHealth() async -> RemotePrintHealthResponse? {
+        do {
+            let res: RemotePrintHealthResponse = try await APIClient.shared.request("/api/remote-print/health")
+            remotePrintHealth = res
+            return res
+        } catch {
+            let err = RemotePrintHealthResponse(
+                ok: false,
+                online: false,
+                via: nil,
+                printer: "Canon LBP2900",
+                status: "Offline",
+                jobCount: nil,
+                configured: nil,
+                auto_on_paid: remotePrintHealth?.auto_on_paid,
+                paper: remotePrintHealth?.paper,
+                copies: remotePrintHealth?.copies,
+                error: error.localizedDescription
+            )
+            remotePrintHealth = err
+            return err
+        }
+    }
+
+    private struct RemotePrintConfigBody: Encodable {
+        let auto_on_paid: Bool?
+        let paper: String?
+    }
+
+    private struct RemotePrintTestBody: Encodable {
+        let paper: String
+    }
+
+    private struct RemotePrintInvoiceBody: Encodable {
+        let paper: String
+        let copies: Int
+        let html: String?
+    }
+
+    private struct RemotePrintHTMLBody: Encodable {
+        let html: String
+        let paper: String
+        let copies: Int
+        let title: String
+    }
+
+    func updateRemotePrintConfig(autoOnPaid: Bool? = nil, paper: String? = nil) async {
+        let body = RemotePrintConfigBody(auto_on_paid: autoOnPaid, paper: paper)
+        do {
+            let res: RemotePrintConfigResponse = try await APIClient.shared.request("/api/remote-print/config", method: "PUT", body: body)
+            if let cur = remotePrintHealth {
+                remotePrintHealth = RemotePrintHealthResponse(
+                    ok: cur.ok,
+                    online: cur.online,
+                    via: cur.via,
+                    printer: cur.printer,
+                    status: cur.status,
+                    jobCount: cur.jobCount,
+                    configured: res.configured ?? cur.configured,
+                    auto_on_paid: res.auto_on_paid ?? cur.auto_on_paid,
+                    paper: res.paper ?? cur.paper,
+                    copies: res.copies ?? cur.copies,
+                    error: cur.error
+                )
+            }
+            showToast("Đã lưu cấu hình máy in Canon")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func testRemotePrinter(paper: String? = nil) async {
+        let usePaper = paper ?? remotePrintHealth?.paper ?? "A5"
+        do {
+            let res: RemotePrintActionResponse = try await APIClient.shared.request(
+                "/api/remote-print/test",
+                method: "POST",
+                body: RemotePrintTestBody(paper: usePaper)
+            )
+            if res.ok == true {
+                showToast("Đã gửi phiếu in thử ra \(res.printer ?? "Canon LBP2900")")
+                _ = await fetchRemotePrintHealth()
+            } else {
+                showToast("Lỗi in thử: \(res.error ?? "không phản hồi")", isError: true)
+            }
+        } catch {
+            showToast("Lỗi in thử: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    @discardableResult
+    func remotePrintInvoice(id: Int, paper: String? = nil, copies: Int = 1, html: String? = nil) async -> Bool {
+        let usePaper = paper ?? remotePrintHealth?.paper ?? "A5"
+        let cleanHtml = (html ?? "").isEmpty ? nil : html
+        let body = RemotePrintInvoiceBody(paper: usePaper, copies: max(1, copies), html: cleanHtml)
+        do {
+            let res: RemotePrintActionResponse = try await APIClient.shared.request(
+                "/api/remote-print/invoice/\(id)",
+                method: "POST",
+                body: body
+            )
+            if res.ok == true {
+                showToast("Đã in \(res.invoice_code ?? "hóa đơn") ra \(res.printer ?? "Canon LBP2900")")
+                return true
+            }
+            showToast("Lỗi in Canon: \(res.error ?? "không phản hồi")", isError: true)
+            return false
+        } catch {
+            showToast("Lỗi in Canon: \(error.localizedDescription)", isError: true)
+            return false
+        }
+    }
+
+    @discardableResult
+    func remotePrintHTML(html: String, paper: String? = nil, copies: Int = 1, title: String = "Hóa đơn") async -> Bool {
+        let usePaper = paper ?? remotePrintHealth?.paper ?? "A5"
+        let body = RemotePrintHTMLBody(html: html, paper: usePaper, copies: max(1, copies), title: title)
+        do {
+            let res: RemotePrintActionResponse = try await APIClient.shared.request(
+                "/api/remote-print/html",
+                method: "POST",
+                body: body
+            )
+            if res.ok == true {
+                showToast("Đã gửi in ra \(res.printer ?? "Canon LBP2900")")
+                return true
+            }
+            showToast("Lỗi in Canon: \(res.error ?? "không phản hồi")", isError: true)
+            return false
+        } catch {
+            showToast("Lỗi in Canon: \(error.localizedDescription)", isError: true)
+            return false
+        }
     }
 
     /// Copy an invoice into a fresh POS tab (or current empty tab) and navigate to POS
