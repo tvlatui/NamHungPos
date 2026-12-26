@@ -246,9 +246,15 @@ final class ReceiptLogoCache {
     private var cachedServerLogoDataURL: String?
     private var cachedServerLogoPath: String?
     private lazy var bundledLogoDataURL: String = {
-        if let url = Bundle.main.url(forResource: "namhung-logo", withExtension: "png"),
-           let data = try? Data(contentsOf: url) {
-            return "data:image/png;base64,\(data.base64EncodedString())"
+        if let url = Bundle.main.url(forResource: "namhung-logo", withExtension: "png") {
+            // Re-encode via UIImage.pngData() so Xcode's Apple CgBI PNG compression is converted to standard PNG (compatible with Edge/Chromium remote print!)
+            if let img = UIImage(contentsOfFile: url.path),
+               let stdPng = img.pngData() {
+                return "data:image/png;base64,\(stdPng.base64EncodedString())"
+            }
+            if let data = try? Data(contentsOf: url) {
+                return "data:image/png;base64,\(data.base64EncodedString())"
+            }
         }
         return ""
     }()
