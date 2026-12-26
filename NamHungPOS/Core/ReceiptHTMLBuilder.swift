@@ -103,7 +103,7 @@ enum ReceiptHTMLBuilder {
         let changeAmount = max(0, (invoice.change_amount ?? max(0, rawPaid - totalPayable)).rounded())
         let effectivePaid = min(totalPayable, max(0, rawPaid - changeAmount))
         let oldDebt = (invoice.old_debt ?? 0).rounded()
-        let debtAdded = max(0, totalPayable - effectivePaid)
+        let debtAdded = (invoice.debt_added ?? max(0, totalPayable - effectivePaid)).rounded()
         let newDebt = (invoice.new_debt ?? (oldDebt + debtAdded)).rounded()
         let words = amountInWords(totalPayable)
         let note = invoice.note ?? ""
@@ -112,9 +112,9 @@ enum ReceiptHTMLBuilder {
         let storeAddr = esc(settings.address ?? "")
         let storePhone = esc(settings.phone ?? "")
         let logoSrc = ReceiptLogoCache.shared.logoDataURL(for: settings)
-        // Rule: Auto-fill total debt (newDebt) if customer has debt > 0; otherwise fill invoice totalPayable.
+        // Rule: Auto-fill total debt (newDebt) if customer has debt > 0; otherwise fill invoice totalPayable (unless negative credit balance).
         // Uses editable VietQR (Tag 01 = "11", Tag 62 omitted unless custom qrMemo typed) so customers can freely edit BOTH amount & transfer message!
-        let qrAmount: Double = newDebt > 0 ? newDebt : totalPayable
+        let qrAmount: Double = newDebt > 0 ? newDebt : (newDebt == 0 ? totalPayable : 0)
         let qrSrc = VietQRGenerator.qrDataURL(settings: settings, amount: qrAmount, memo: qrMemo)
         let fallbackBank = [settings.bank_short_name ?? "", settings.bank_account ?? ""]
             .filter { !$0.isEmpty }.joined(separator: ": ")
@@ -302,7 +302,7 @@ enum ReceiptHTMLBuilder {
         let storeAddr = esc(settings.address ?? "")
         let storePhone = esc(settings.phone ?? "")
         let logoSrc = ReceiptLogoCache.shared.logoDataURL(for: settings)
-        let qrAmount: Double = newDebt > 0 ? newDebt : (netAmount > 0 ? netAmount : 0)
+        let qrAmount: Double = newDebt > 0 ? newDebt : (newDebt == 0 && netAmount > 0 ? netAmount : 0)
         let qrSrc = VietQRGenerator.qrDataURL(settings: settings, amount: qrAmount, memo: qrMemo)
         let bankLines = esc(settings.bank_info ?? "").replacingOccurrences(of: "\n", with: "<br/>")
         let logoHtml = logoSrc.isEmpty ? "" : "<img src=\"\(logoSrc)\" style=\"max-width:100px;max-height:90px;object-fit:contain;display:block;margin:0 auto;\" />"

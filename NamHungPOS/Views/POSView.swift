@@ -1212,7 +1212,11 @@ private struct POSCheckoutSheet: View {
     /// Constructs a live Draft Invoice for "In thử" & "Chia sẻ hóa đơn" WITHOUT completing the sale!
     private var draftInvoice: Invoice {
         let oldDebt = effectiveCustomer?.debt ?? 0
-        let newDebt = oldDebt + debtAdded
+        let treatAsUnpaidDraft = !userEditedPaid && hasNamedCustomer && oldDebt > 0
+        let draftPaid = treatAsUnpaidDraft ? 0 : amountPaid
+        let draftDebtAdded = treatAsUnpaidDraft ? payable : debtAdded
+        let draftChange = treatAsUnpaidDraft ? 0 : changeAmount
+        let newDebt = oldDebt + draftDebtAdded
         return Invoice(
             id: 0,
             code: tab.editingInvoiceCode ?? "TẠM TÍNH",
@@ -1229,11 +1233,11 @@ private struct POSCheckoutSheet: View {
             discount: orderDiscount,
             surcharge: surcharge,
             total_payable: payable,
-            amount_paid: amountPaid,
-            debt_added: debtAdded,
+            amount_paid: draftPaid,
+            debt_added: draftDebtAdded,
             old_debt: oldDebt,
             new_debt: newDebt,
-            change_amount: changeAmount,
+            change_amount: draftChange,
             payment_method: paymentMethod,
             note: note,
             created_at: nil,
@@ -1478,7 +1482,9 @@ private struct POSCheckoutSheet: View {
                 }
 
                 if showQR {
-                    let totalDebtIfAny = (effectiveCustomer?.debt ?? 0) + debtAdded
+                    let custDebt = effectiveCustomer?.debt ?? 0
+                    let effectiveDebtAdded = userEditedPaid ? debtAdded : payable
+                    let totalDebtIfAny = custDebt > 0 ? (custDebt + effectiveDebtAdded) : debtAdded
                     let qrAmt = totalDebtIfAny > 0 ? totalDebtIfAny : payable
                     Section("Mã chuyển khoản VietQR") {
                         VietQRCardView(settings: store.settings, amount: qrAmt, addInfo: nil)
